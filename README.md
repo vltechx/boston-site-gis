@@ -8,7 +8,7 @@ and parcel data and answers questions like *"which parcels are within 50 m of th
 ## Roadmap
 
 1. ✅ Repo and PostGIS database in Docker
-2. ⬜ Migration: PostGIS extension, streets and parcels tables, spatial and B-tree indexes
+2. ✅ Migration: PostGIS extension, streets and parcels tables, spatial and B-tree indexes
 3. ⬜ Seed script: load Boston open data GeoJSON with `ST_GeomFromGeoJSON`
 4. ⬜ Bun REST API returning GeoJSON, including parcels near a street (distances in meters, parameterized queries)
 5. ⬜ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
@@ -22,6 +22,12 @@ boston-site-gis/
 │   ├── docker-compose.yaml  PostGIS 17-3.5 container
 │   ├── .env.example         template for server/.env (committed)
 │   ├── .env                 real credentials (git-ignored)
+│   ├── migrations/          SQL migrations, applied in filename order
+│   ├── src/
+│   │   ├── db.ts            shared Postgres client (Bun.SQL)
+│   │   └── scripts/
+│   │       └── migrate.ts   migration runner
+│   ├── tsconfig.json
 │   └── package.json         scripts
 └── README.md
 ```
@@ -47,10 +53,37 @@ bun run db:psql        # opens psql in the boston_site_gis database
 | `bun run db:up`   | Start the database container and wait for its health check to pass   |
 | `bun run db:down` | Stop and remove the container (data stays in the `pgdata` volume)    |
 | `bun run db:psql` | Open `psql` in the container; extra args pass through, e.g. `-c "select 1"` |
+| `bun run migrate` | Apply pending `migrations/*.sql` files, each in its own transaction   |
+| `bun run typecheck` | Type-check `src/` with `tsc` (Bun itself runs `.ts` without a build step) |
 
 To wipe the database completely: `docker compose down -v` (deletes the volume).
 
-Bun loads `server/.env` automatically, so later scripts need no `--env-file` flag.
+Bun loads `server/.env` automatically, so scripts need no `--env-file` flag.
+
+## Data model
+
+Both tables store geometry in WGS84 longitude/latitude (**SRID 4326**), the coordinate system
+GeoJSON uses, so data goes in with `ST_GeomFromGeoJSON` and comes out with `ST_AsGeoJSON` without
+reprojecting. The column types (`geometry(MultiPolygon, 4326)` etc.) reject any other geometry type
+or SRID.
+
+| Table             | Rows (approx.) | Source (data.boston.gov)              | Key                           |
+| ----------------- | -------------- | ------------------------------------- | ----------------------------- |
+| `street_segments` | 19,400         | Boston Street Segments (SAM System)   | `segment_id`; `street_id` groups the segments of one street |
+| `parcels`         | 98,500         | Parcels (2025)                        | `parcel_id` (the city's PID)  |
+
+Indexes and the queries they serve:
+
+| Index                                        | Type   | Serves                                              |
+| -------------------------------------------- | ------ | --------------------------------------------------- |
+| `street_segments_geom_gist`, `parcels_geom_gist` | GiST | Spatial filters (`ST_DWithin`, `ST_Intersects`, bounding-box `&&`) |
+| `street_segments_street_id_idx`              | B-tree | Fetching all segments of the picked street          |
+| `street_segments_name_prefix_idx`            | B-tree (`text_pattern_ops`) | Street search: `lower(full_name) LIKE 'wash%'` |
+| primary keys                                 | B-tree | Lookups by `segment_id` / `parcel_id`               |
+
+`parcels.poly_type` is deliberately not indexed: 98,508 of 98,510 rows are `FEE`.
+Distances in meters come from casting to `geography`, which the GiST indexes above cannot serve;
+Step 6 measures that with `EXPLAIN ANALYZE` and adds the index that fixes it.
 
 ## Ports
 
