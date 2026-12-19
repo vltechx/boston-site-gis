@@ -1,0 +1,31 @@
+# Local development database: PostgreSQL 17 + PostGIS 3.5.
+# Values come from server/.env (Compose reads it automatically).
+
+# An explicit project name. Without it Compose uses the folder name ("server"), the same
+# as jobsite-twin/server, and the two projects would share containers and volumes.
+name: boston-site-gis
+
+services:
+  db:
+    image: postgis/postgis:17-3.5
+    # The image is only published for amd64; Docker Desktop emulates it on Apple Silicon.
+    platform: linux/amd64
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in server/.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in server/.env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in server/.env}
+    ports:
+      # Host port 5433 (5432 is used by jobsite-twin); localhost only.
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Check over TCP: during first-run init the image runs a temporary socket-only
+      # server, which would otherwise report healthy before the real server starts.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  pgdata:

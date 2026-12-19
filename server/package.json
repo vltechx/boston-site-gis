@@ -1,0 +1,13 @@
+{
+  "name": "boston-site-gis-server",
+  "version": "0.1.0",
+  "description": "REST API for Boston Site GIS on Bun (PostgreSQL/PostGIS + GeoJSON)",
+  "scripts": {
+    "db:up": "docker compose up -d --wait",
+    "db:down": "docker compose down",
+    "db:psql": "docker compose exec db sh -c 'exec psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" \"$@\"' --"
+  },
+  "license": "MIT",
+  "type": "module",
+  "private": true
+}

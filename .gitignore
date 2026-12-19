@@ -1,0 +1,20 @@
+# Dependencies and build output (any depth: server/, web/, …)
+node_modules/
+dist/
+
+# Environment / secrets: real values stay local; the .example template is committed
+.env
+.env.*
+!.env.example
+
+# Downloaded open data (Step 3 fetches it; re-download rather than commit large files)
+server/data/
+
+# Logs
+*.log
+
+# System and editor files
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
