@@ -10,7 +10,7 @@ and parcel data and answers questions like *"which parcels are within 50 m of th
 1. ✅ Repo and PostGIS database in Docker
 2. ✅ Migration: PostGIS extension, streets and parcels tables, spatial and B-tree indexes
 3. ✅ Seed script: load Boston open data GeoJSON with `ST_GeomFromGeoJSON`
-4. ⬜ Bun REST API returning GeoJSON, including parcels near a street (distances in meters, parameterized queries)
+4. ✅ Bun REST API returning GeoJSON, including parcels near a street (distances in meters, parameterized queries)
 5. ⬜ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
 6. ⬜ `EXPLAIN ANALYZE` and query tuning
 
@@ -26,6 +26,9 @@ boston-site-gis/
 │   ├── migrations/          SQL migrations, applied in filename order
 │   ├── src/
 │   │   ├── db.ts            shared Postgres client (Bun.SQL)
+│   │   ├── app.ts           REST API: routes, validation and queries
+│   │   ├── app.test.ts      API integration tests (bun test)
+│   │   ├── server.ts        starts the API
 │   │   └── scripts/
 │   │       ├── migrate.ts   migration runner
 │   │       └── seed.ts      downloads and loads Boston open data
@@ -48,6 +51,7 @@ cp .env.example .env   # then replace both "change-me" values with the same pass
 bun run db:up          # starts PostGIS and waits until it is healthy
 bun run migrate        # creates the tables and indexes
 bun run seed           # downloads Boston open data (~50 MB) and loads it
+bun run dev            # starts the API on http://127.0.0.1:4001
 bun run db:psql        # opens psql in the boston_site_gis database
 ```
 
@@ -61,6 +65,9 @@ bun run db:psql        # opens psql in the boston_site_gis database
 | `bun run migrate` | Apply pending `migrations/*.sql` files, each in its own transaction   |
 | `bun run seed`    | Download the GeoJSON into `data/` (cached) and replace both tables' contents |
 | `bun run seed --refresh` | Same, but download the files again first                      |
+| `bun run dev`     | Start the API and restart it when files change                       |
+| `bun run start`   | Start the API without watching files                                 |
+| `bun test`        | Run the API integration tests (needs the database running and seeded) |
 | `bun run typecheck` | Type-check `src/` with `tsc` (Bun itself runs `.ts` without a build step) |
 
 To wipe the database completely: `docker compose down -v` (deletes the volume).
@@ -115,6 +122,51 @@ Cleanup applied on the way in (counts from the 2025 files):
 Result: 19,441 street segments (5,069 named streets) and 98,508 parcels. One name can belong to
 several streets: there are five separate `Washington St`s, so the app identifies streets by
 `street_id`, not by name.
+
+## API
+
+`bun run dev` starts the API on <http://127.0.0.1:4001> and restarts it when files change.
+Like the database, it listens on localhost only. All endpoints are `GET`.
+
+| Endpoint | Returns |
+| -------- | ------- |
+| `/api/health` | `{"status":"ok","postgis":"3.5.2"}` |
+| `/api/streets?q=boylston&limit=20` | Streets whose name starts with `q` (2–100 characters, case-insensitive), one per `street_id`: `[{ streetId, name, neighborhoods, segmentCount, lengthM }]`. `limit` is 1–50, default 20 |
+| `/api/streets/{streetId}` | The street's segments: a GeoJSON FeatureCollection of MultiLineStrings, with a `bbox` for fitting the map to the street |
+| `/api/streets/{streetId}/parcels?distance=50` | Parcels within `distance` meters (default 50, at most 200) of any segment of the street, nearest first: a FeatureCollection of MultiPolygons with properties `parcelId`, `locId` and `distanceM` |
+| `/api/parcels/{parcelId}` | One parcel (10-digit PID) as a Feature, with `areaM2` |
+
+Errors are JSON `{"error": "..."}`: 400 for invalid input, 404 for an unknown street, parcel or
+path, and 500 for anything else (details are logged on the server, not sent to the client).
+
+```sh
+curl 'http://127.0.0.1:4001/api/streets?q=boylston%20st'
+# [{"streetId":504,"name":"Boylston St","neighborhoods":["Boston"],"segmentCount":58,"lengthM":4434},
+#  {"streetId":505,"name":"Boylston St","neighborhoods":["Jamaica Plain"],"segmentCount":17,"lengthM":1205}]
+
+curl 'http://127.0.0.1:4001/api/streets/504/parcels?distance=25'
+# {"type":"FeatureCollection","features":[{"type":"Feature","id":"0504175000","geometry":{...},
+#   "properties":{"parcelId":"0504175000","locId":"F_765225_2949395","distanceM":0.0}}, ...]}
+#   (168 parcels)
+```
+
+How it works:
+
+- **Parameterized queries.** Every query uses Bun.SQL's tagged template, so request values are
+  sent as bound parameters, never as SQL text. The street search also escapes `%` and `_`, so a
+  search for `%` matches a literal `%` instead of every street.
+- **Distances in meters** use `geography`, measured on the WGS84 spheroid: `ST_DWithin` selects
+  the parcels and `ST_Distance` gives `distanceM`. A parcel near several segments appears once,
+  with its distance to the nearest one. The query checks `parcels_geog_gist` once per segment;
+  see [Query tuning](#query-tuning) for why.
+- **GeoJSON is built in Postgres** with `ST_AsGeoJSON` and `json_build_object`, and sent on as
+  text without being parsed in JavaScript. Coordinates are rounded to 6 decimal places (about
+  0.1 m).
+- **Responses are gzipped** when the client accepts it. The largest possible response, parcels
+  within 200 m of Commonwealth Ave (24 km long, 2,874 parcels), is 1.3 MB, or 180 KB gzipped.
+  That size is why the distance is capped at 200 m.
+- **No CORS headers.** The front end (Step 5) is meant to reach the API through its dev server's
+  proxy, so the browser sees a single origin.
 
 ## Query tuning
 
@@ -173,10 +225,10 @@ Aggregate (actual time=81.259..81.260 rows=1 loops=1)
 Execution Time: 81.336 ms
 ```
 
-Two things this query gets wrong, for the API to fix (it's only the benchmark here):
+This benchmark query has two problems that the API's version avoids:
 
 - `count(*)` counts parcel-segment pairs (664), not parcels (321). A parcel near two segments
-  counts twice. The API should use `EXISTS` or `DISTINCT`.
+  counts twice. The API groups by parcel and keeps the nearest distance.
 - `'boylston st'` matches two separate streets (two `street_id`s). The API selects by `street_id`.
 
 **Merging the street first is slower.** A variant that merges the street's segments into one

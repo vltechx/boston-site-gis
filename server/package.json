@@ -8,6 +8,9 @@
     "db:psql": "docker compose exec db sh -c 'exec psql -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\" \"$@\"' --",
     "migrate": "bun src/scripts/migrate.ts",
     "seed": "bun src/scripts/seed.ts",
+    "dev": "bun --watch src/server.ts",
+    "start": "bun src/server.ts",
+    "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "license": "MIT",
