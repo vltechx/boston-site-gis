@@ -84,13 +84,14 @@ Indexes and the queries they serve:
 | Index                                        | Type   | Serves                                              |
 | -------------------------------------------- | ------ | --------------------------------------------------- |
 | `street_segments_geom_gist`, `parcels_geom_gist` | GiST | Spatial filters (`ST_DWithin`, `ST_Intersects`, bounding-box `&&`) |
+| `street_segments_geog_gist`, `parcels_geog_gist` | GiST on `(geom::geography)` | Distances in meters: `ST_DWithin(a.geom::geography, b.geom::geography, m)` |
 | `street_segments_street_id_idx`              | B-tree | Fetching all segments of the picked street          |
 | `street_segments_name_prefix_idx`            | B-tree (`text_pattern_ops`) | Street search: `lower(full_name) LIKE 'wash%'` |
 | primary keys                                 | B-tree | Lookups by `segment_id` / `parcel_id`               |
 
 `parcels.poly_type` is deliberately not indexed: 98,508 of 98,510 rows are `FEE`.
-Distances in meters come from casting to `geography`, which the GiST indexes above cannot serve;
-Step 6 measures that with `EXPLAIN ANALYZE` and adds the index that fixes it.
+Distances in meters come from casting to `geography`. The plain `geom` GiST indexes cannot serve
+those predicates, so migration 002 adds GiST indexes on the cast; see [Query tuning](#query-tuning).
 
 ## Loading the data
 
@@ -114,6 +115,94 @@ Cleanup applied on the way in (counts from the 2025 files):
 Result: 19,441 street segments (5,069 named streets) and 98,508 parcels. One name can belong to
 several streets: there are five separate `Washington St`s, so the app identifies streets by
 `street_id`, not by name.
+
+## Query tuning
+
+Measured with `EXPLAIN (ANALYZE, BUFFERS)` on the seeded data. The database runs under Docker
+Desktop's amd64 emulation on Apple Silicon, so absolute times are slower than on native hardware;
+compare the before and after numbers, not the totals. Each "before" run drops the index inside a
+transaction and rolls back afterwards. Plans below are trimmed (costs and buffer counts removed).
+
+Both indexes are created in [`002_geography_indexes.sql`](server/migrations/002_geography_indexes.sql).
+
+### Why the geometry indexes don't help
+
+Distances in meters need `geography`, so queries compare `geom::geography`. The GiST indexes from
+001 index `geom`, a different expression, so the planner can't use them for this predicate. An
+expression index on exactly `(geom::geography)` can, as long as queries write the cast the same way.
+
+### Parcels near a street: `parcels_geog_gist`
+
+```sql
+SELECT count(*)
+FROM parcels p
+JOIN street_segments s ON lower(s.full_name) = 'boylston st'
+WHERE ST_DWithin(p.geom::geography, s.geom::geography, 25);
+```
+
+| Index                         | Execution time | What the plan does |
+| ----------------------------- | -------------- | ------------------ |
+| None on `geom::geography`     | **84,810 ms**  | Scans every parcel. For each of the 98,508 parcels it fetches Boylston's 75 segments again and computes the exact distance: about 7.4 million geography distance checks |
+| `parcels_geog_gist`           | **81 ms**      | Fetches the 75 segments once. For each segment it searches the index for parcels whose bounding boxes fall within 25 m, then runs the exact check on about 15 candidates |
+
+About 1,000 times faster. Before:
+
+```
+Finalize Aggregate (actual time=84667.449..84681.152 rows=1 loops=1)
+  ->  Gather  Workers Launched: 2
+        ->  Nested Loop (actual time=1155.721..84537.760 rows=221 loops=3)
+              Join Filter: st_dwithin((p.geom)::geography, (s.geom)::geography, '25'::double precision, true)
+              Rows Removed by Join Filter: 2462479
+              ->  Parallel Seq Scan on parcels p (actual rows=32836 loops=3)
+              ->  Bitmap Heap Scan on street_segments s (actual rows=75 loops=98508)
+                    Recheck Cond: (lower(full_name) = 'boylston st'::text)
+Execution Time: 84810.463 ms
+```
+
+After:
+
+```
+Aggregate (actual time=81.259..81.260 rows=1 loops=1)
+  ->  Nested Loop (actual time=1.249..81.179 rows=664 loops=1)
+        ->  Bitmap Heap Scan on street_segments s (actual rows=75 loops=1)
+              Recheck Cond: (lower(full_name) = 'boylston st'::text)
+        ->  Index Scan using parcels_geog_gist on parcels p (actual time=0.429..1.076 rows=9 loops=75)
+              Index Cond: ((geom)::geography && _st_expand((s.geom)::geography, '25'::double precision))
+              Filter: st_dwithin((geom)::geography, (s.geom)::geography, '25'::double precision, true)
+              Rows Removed by Filter: 6
+Execution Time: 81.336 ms
+```
+
+Two things this query gets wrong, for the API to fix (it's only the benchmark here):
+
+- `count(*)` counts parcel-segment pairs (664), not parcels (321). A parcel near two segments
+  counts twice. The API should use `EXISTS` or `DISTINCT`.
+- `'boylston st'` matches two separate streets (two `street_id`s). The API selects by `street_id`.
+
+**Merging the street first is slower.** A variant that merges the street's segments into one
+shape with `ST_Union`, then runs one distance check per parcel, took 7,877 ms without the index
+and **1,980 ms** with it. The index only compares bounding boxes. One box around a whole street
+is large: 14,459 parcels passed it, and each then needed an exact distance check against the
+merged shape. The per-segment boxes are small and fit the street closely, so the query above
+keeps one check per segment.
+
+### Street segments near a parcel: `street_segments_geog_gist`
+
+```sql
+SELECT count(*)
+FROM street_segments s
+JOIN parcels p ON p.parcel_id = '1601325000'
+WHERE ST_DWithin(s.geom::geography, p.geom::geography, 50);
+```
+
+| Index                         | Execution time | What the plan does |
+| ----------------------------- | -------------- | ------------------ |
+| None on `geom::geography`     | **472 ms**     | Scans all 19,441 segments and checks the distance of each one; 19,433 are filtered out |
+| `street_segments_geog_gist`   | **1.9 ms**     | Bitmap index scan: 10 segments pass the box check, 8 within 50 m |
+
+Times are from a second, warm run. The first run took 770 ms, mostly JIT compilation and cold
+caches. The parcels-near-a-street query doesn't use this index, because it selects its segments
+by name.
 
 ## Ports
 
