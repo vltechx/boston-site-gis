@@ -11,7 +11,7 @@ and parcel data and answers questions like *"which parcels are within 50 m of th
 2. ✅ Migration: PostGIS extension, streets and parcels tables, spatial and B-tree indexes
 3. ✅ Seed script: load Boston open data GeoJSON with `ST_GeomFromGeoJSON`
 4. ✅ Bun REST API returning GeoJSON, including parcels near a street (distances in meters, parameterized queries)
-5. ⬜ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
+5. ✅ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
 6. ⬜ `EXPLAIN ANALYZE` and query tuning
 
 ## Layout
@@ -34,6 +34,21 @@ boston-site-gis/
 │   │       └── seed.ts      downloads and loads Boston open data
 │   ├── tsconfig.json
 │   └── package.json         scripts
+├── web/                     React front end (Vite)
+│   ├── .env.example         template for web/.env.local (committed)
+│   ├── .env.local           Mapbox token (git-ignored)
+│   ├── vite.config.ts       React and Tailwind plugins, /api proxy to the API
+│   ├── index.html
+│   ├── src/
+│   │   ├── main.tsx         mounts <App /> in StrictMode
+│   │   ├── App.tsx          page layout and app state (selected street, distance, parcel)
+│   │   ├── api/             fetch wrapper and the API's response types
+│   │   ├── hooks/           data hooks: debounce, street search, generic GET query, …
+│   │   ├── components/      panels: search box, street card, distance slider, parcel details
+│   │   ├── map/             MapContext and the Mapbox layer components (street, parcels)
+│   │   └── format.ts        length, area and distance formatting
+│   ├── tsconfig.json
+│   └── package.json         scripts
 └── README.md
 ```
 
@@ -42,6 +57,7 @@ boston-site-gis/
 - Docker Desktop (the `postgis/postgis` image is amd64-only; Docker Desktop emulates it on Apple Silicon)
 - [Bun](https://bun.sh) 1.2 or later
 - `unzip` (preinstalled on macOS and most Linux distributions; the parcels download is a zip)
+- A free [Mapbox](https://account.mapbox.com/) account, for a public access token (`pk.…`)
 
 ## Setup
 
@@ -55,7 +71,18 @@ bun run dev            # starts the API on http://127.0.0.1:4001
 bun run db:psql        # opens psql in the boston_site_gis database
 ```
 
-## Scripts (run in `server/`)
+Then, in a second terminal, the web app:
+
+```sh
+cd web
+cp .env.example .env.local   # then set VITE_MAPBOX_TOKEN to your public token
+bun install
+bun run dev                  # opens on http://localhost:5173; /api goes to the API
+```
+
+## Scripts
+
+In `server/`:
 
 | Script            | What it does                                                         |
 | ----------------- | -------------------------------------------------------------------- |
@@ -69,6 +96,15 @@ bun run db:psql        # opens psql in the boston_site_gis database
 | `bun run start`   | Start the API without watching files                                 |
 | `bun test`        | Run the API integration tests (needs the database running and seeded) |
 | `bun run typecheck` | Type-check `src/` with `tsc` (Bun itself runs `.ts` without a build step) |
+
+In `web/`:
+
+| Script              | What it does                                                        |
+| ------------------- | ------------------------------------------------------------------- |
+| `bun run dev`       | Start the Vite dev server on port 5173 with hot reload               |
+| `bun run build`     | Type-check, then build the static site into `web/dist/`              |
+| `bun run preview`   | Serve the built `dist/` locally                                      |
+| `bun run typecheck` | Type-check `src/` with `tsc` (Vite strips types without checking them) |
 
 To wipe the database completely: `docker compose down -v` (deletes the volume).
 
@@ -165,8 +201,43 @@ How it works:
 - **Responses are gzipped** when the client accepts it. The largest possible response, parcels
   within 200 m of Commonwealth Ave (24 km long, 2,874 parcels), is 1.3 MB, or 180 KB gzipped.
   That size is why the distance is capped at 200 m.
-- **No CORS headers.** The front end (Step 5) is meant to reach the API through its dev server's
-  proxy, so the browser sees a single origin.
+- **No CORS headers.** The web app reaches the API through the Vite dev server's proxy, so the
+  browser sees a single origin.
+
+## Web app
+
+A full-screen Mapbox GL map of Boston with a floating panel:
+
+1. **Search** for a street by the start of its name. Typing is debounced (250 ms) and a stale
+   request is cancelled when a newer one starts, so fast typing sends one request. Each match
+   shows its neighborhoods, which tell apart streets with the same name.
+2. **Pick** a street: its segments are drawn and the map fits to its bounding box.
+3. **Slide** the distance (10–200 m): parcels within it are drawn, darker the nearer they are,
+   with a count and a legend. The request waits until the slider has rested for 300 ms.
+4. **Click** a parcel for its details: distance and LOC ID from the map data at once, type and
+   area from `/api/parcels/{parcelId}`.
+
+Every request shows a loading state that keeps the previous result on screen, and an error
+message if it fails (for example when the API isn't running).
+
+How it's built:
+
+- **Vite + React 19 + TypeScript**, styled with **Tailwind CSS 4** (the `@tailwindcss/vite`
+  plugin; no config file). Bun is the package manager.
+- **The Mapbox token** is read from `web/.env.local` as `VITE_MAPBOX_TOKEN` and never
+  committed. It is a public token: it ships to the browser by design, so restrict it to your
+  URLs in the Mapbox account. Without it the app shows how to set it instead of a map.
+- **The API is reached through Vite's proxy**: requests to `/api/...` go to
+  `http://127.0.0.1:4001`, which is why the API needs no CORS headers.
+- **Data fetching** goes through one small hook, `useApiQuery(path)`. It re-fetches when the URL
+  changes, cancels the previous request with an `AbortController`, and returns a typed
+  idle/loading/success/error state. The street and parcel hooks are thin wrappers over it.
+- **Map layers are React components that render nothing.** `MapView` shares the map through
+  `MapContext`. `StreetLayer` and `ParcelLayer` add their Mapbox sources and layers when they
+  mount, update them when their props change, and remove them when they unmount. Overlays sit
+  under the basemap's labels, and parcels under the street.
+- **Known build warning:** the production bundle is about 2.1 MB (mostly Mapbox GL), above
+  Vite's 500 kB chunk warning. Loading the map with `React.lazy` would split it out.
 
 ## Query tuning
 
@@ -264,6 +335,7 @@ This project runs alongside [jobsite-twin](../jobsite-twin), so it avoids that p
 | ---------- | --------------- | ------------ |
 | PostgreSQL | 5433            | 5432         |
 | REST API   | 4001            | 4000         |
+| Web dev server | 5173 (Vite) | 4200 (Angular) |
 
 The Compose file also sets `name: boston-site-gis`. Without it, Compose would name the project
 after its folder (`server`), the same as jobsite-twin's, and the two would share a container

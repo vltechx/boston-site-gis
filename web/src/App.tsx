@@ -1,0 +1,127 @@
+// The root component. A React component is a function that returns JSX; React calls it
+// whenever it needs to render (Angular: a @Component class whose template is re-checked).
+import { useState } from 'react';
+import type { StreetSummary } from './api/types.ts';
+import { Header } from './components/Header.tsx';
+import { MapView } from './components/MapView.tsx';
+import { ParcelDetailsCard } from './components/ParcelDetailsCard.tsx';
+import { ParcelsPanel } from './components/ParcelsPanel.tsx';
+import { SelectedStreetCard } from './components/SelectedStreetCard.tsx';
+import { StreetSearch } from './components/StreetSearch.tsx';
+import { dataOf } from './hooks/useApiQuery.ts';
+import { useDebouncedValue } from './hooks/useDebouncedValue.ts';
+import { useParcel } from './hooks/useParcel.ts';
+import { PARCEL_DISTANCE, useParcelsNearStreet } from './hooks/useParcelsNearStreet.ts';
+import { useStreetGeometry } from './hooks/useStreetGeometry.ts';
+import { parcelRampMaxM } from './map/layerStyle.ts';
+import { ParcelLayer } from './map/ParcelLayer.tsx';
+import { StreetLayer } from './map/StreetLayer.tsx';
+
+// Read once at startup. Vite replaces import.meta.env.* with the values from web/.env.local.
+const mapboxToken = import.meta.env.VITE_MAPBOX_TOKEN?.trim();
+
+/** How long the slider must rest before parcels are requested. */
+const DISTANCE_DEBOUNCE_MS = 300;
+
+export function App() {
+  // "Lifted" state: the search panel sets it and the map reads it, so it lives in their
+  // common parent. Angular would often put this in a shared service.
+  const [selectedStreet, setSelectedStreet] = useState<StreetSummary | null>(null);
+  // Re-fetches whenever the selected street changes; idle when none is selected.
+  const streetGeometry = useStreetGeometry(selectedStreet?.streetId ?? null);
+  const streetData = dataOf(streetGeometry); // previous street stays drawn while the next loads
+
+  // The slider's value moves on every input event; requests follow the debounced copy.
+  const [distanceM, setDistanceM] = useState<number>(PARCEL_DISTANCE.initial);
+  const debouncedDistanceM = useDebouncedValue(distanceM, DISTANCE_DEBOUNCE_MS);
+  const parcels = useParcelsNearStreet(selectedStreet?.streetId ?? null, debouncedDistanceM);
+  const parcelsData = dataOf(parcels);
+
+  // Only the id is state. The parcel itself is derived from the current response, so a
+  // parcel that falls out of range (a smaller distance) disappears from the card and the
+  // map by itself: no effect has to notice and clear it.
+  const [selectedParcelId, setSelectedParcelId] = useState<string | null>(null);
+  const selectedParcel =
+    parcelsData?.features.find((f) => f.properties.parcelId === selectedParcelId)?.properties ?? null;
+  const parcelDetail = useParcel(selectedParcel?.parcelId ?? null);
+
+  // A new street (or none) means a new set of parcels: reset the selection here, in the
+  // event handler that causes the change, rather than in a useEffect watching the street.
+  function selectStreet(street: StreetSummary | null) {
+    setSelectedStreet(street);
+    setSelectedParcelId(null);
+  }
+
+  return (
+    // Full-screen column: fixed-height header on top, the map fills the rest.
+    <div className="flex h-screen flex-col">
+      <Header title="Boston Site GIS" />
+      {/* flex-1: take the remaining height. min-h-0: a flex item defaults to min-height: auto
+          (its content height), which can stop it shrinking; 0 lets the column decide. */}
+      <main className="relative min-h-0 flex-1">
+        {/* Angular: @if (token) { <app-map-view …/> } @else { … } */}
+        {mapboxToken ? (
+          // Layers are children of the map: they get the map instance through MapContext.
+          <MapView accessToken={mapboxToken}>
+            {parcelsData && (
+              <ParcelLayer
+                data={parcelsData}
+                rampMaxM={parcelRampMaxM(parcelsData)}
+                selectedParcelId={selectedParcel?.parcelId ?? null}
+                onSelectParcel={setSelectedParcelId}
+              />
+            )}
+            {streetData && <StreetLayer data={streetData} />}
+          </MapView>
+        ) : (
+          <MissingToken />
+        )}
+
+        {/* Floating panel over the map's top-left corner (Mapbox's zoom buttons are top-right). */}
+        <aside className="absolute top-3 left-3 z-10 flex w-80 max-w-[calc(100%-1.5rem)] flex-col gap-2">
+          <StreetSearch
+            selectedStreetId={selectedStreet?.streetId ?? null}
+            onSelect={selectStreet}
+          />
+          {selectedStreet && (
+            <SelectedStreetCard
+              street={selectedStreet}
+              loading={streetGeometry.status === 'loading'}
+              error={streetGeometry.status === 'error' ? streetGeometry.message : null}
+              onClear={() => selectStreet(null)}
+            >
+              <ParcelsPanel
+                distanceM={distanceM}
+                onDistanceChange={setDistanceM} // a state setter is just a function: pass it as the callback
+                count={parcelsData?.features.length ?? null}
+                // Still waiting for the debounce counts as loading too: the count is stale.
+                loading={parcels.status === 'loading' || distanceM !== debouncedDistanceM}
+                error={parcels.status === 'error' ? parcels.message : null}
+                rampMaxM={parcelsData && parcelsData.features.length > 0 ? parcelRampMaxM(parcelsData) : null}
+              />
+            </SelectedStreetCard>
+          )}
+          {selectedParcel && (
+            <ParcelDetailsCard
+              parcel={selectedParcel}
+              detail={parcelDetail}
+              onClose={() => setSelectedParcelId(null)}
+            />
+          )}
+        </aside>
+      </main>
+    </div>
+  );
+}
+
+function MissingToken() {
+  return (
+    <div className="flex h-full items-center justify-center bg-slate-100 p-4">
+      <p role="alert" className="max-w-md text-sm text-slate-700">
+        No Mapbox token. Copy <code>web/.env.example</code> to <code>web/.env.local</code>, set{' '}
+        <code>VITE_MAPBOX_TOKEN</code> to your public token (it starts with <code>pk.</code>), and
+        restart <code>bun run dev</code>.
+      </p>
+    </div>
+  );
+}

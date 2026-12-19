@@ -1,0 +1,22 @@
+{
+  // Vite strips types without checking them; `bun run typecheck` (tsc) does the checking.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "react-jsx", // JSX compiles to calls into react/jsx-runtime; no `import React` needed
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "skipLibCheck": true,
+    "types": ["vite/client"] // import.meta.env, and importing .css files
+  },
+  "include": ["src", "vite.config.ts"]
+}
