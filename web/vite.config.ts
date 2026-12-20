@@ -18,4 +18,10 @@ export default defineConfig({
       '/api': 'http://127.0.0.1:4001',
     },
   },
+  build: {
+    // The map is lazy-loaded (App.tsx), so the main bundle is ~235 kB. The lazy chunk is
+    // ~1.9 MB because mapbox-gl ships as one prebuilt file that no code-splitting can shrink.
+    // The limit sits just above that chunk, so it still warns if anything else grows near it.
+    chunkSizeWarningLimit: 2000, // kB
+  },
 });

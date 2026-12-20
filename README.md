@@ -12,7 +12,7 @@ and parcel data and answers questions like *"which parcels are within 50 m of th
 3. ✅ Seed script: load Boston open data GeoJSON with `ST_GeomFromGeoJSON`
 4. ✅ Bun REST API returning GeoJSON, including parcels near a street (distances in meters, parameterized queries)
 5. ✅ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
-6. ⬜ `EXPLAIN ANALYZE` and query tuning
+6. ✅ `EXPLAIN ANALYZE` and query tuning
 
 ## Layout
 
@@ -37,7 +37,7 @@ boston-site-gis/
 ├── web/                     React front end (Vite)
 │   ├── .env.example         template for web/.env.local (committed)
 │   ├── .env.local           Mapbox token (git-ignored)
-│   ├── vite.config.ts       React and Tailwind plugins, /api proxy to the API
+│   ├── vite.config.ts       React and Tailwind plugins, /api proxy, chunk-size limit
 │   ├── index.html
 │   ├── src/
 │   │   ├── main.tsx         mounts <App /> in StrictMode
@@ -236,8 +236,13 @@ How it's built:
   `MapContext`. `StreetLayer` and `ParcelLayer` add their Mapbox sources and layers when they
   mount, update them when their props change, and remove them when they unmount. Overlays sit
   under the basemap's labels, and parcels under the street.
-- **Known build warning:** the production bundle is about 2.1 MB (mostly Mapbox GL), above
-  Vite's 500 kB chunk warning. Loading the map with `React.lazy` would split it out.
+- **The map is lazy-loaded.** Mapbox GL is most of the app's code, so `MapView` is loaded with
+  `React.lazy` inside `<Suspense>`. The main bundle (React, the panel and the search) is about
+  235 kB, or 74 kB gzipped, and renders while the map chunk downloads. The map chunk is about
+  1.9 MB, or 536 kB gzipped. Mapbox GL ships as one pre-built file, so no code-splitting can
+  make it smaller. Vite's chunk-size warning limit is therefore raised to 2,000 kB, just
+  above it. An error boundary shows a message if the chunk fails to download, instead of
+  leaving a blank page.
 
 ## Query tuning
 

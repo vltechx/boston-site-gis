@@ -1,9 +1,9 @@
 // The root component. A React component is a function that returns JSX; React calls it
 // whenever it needs to render (Angular: a @Component class whose template is re-checked).
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 import type { StreetSummary } from './api/types.ts';
 import { Header } from './components/Header.tsx';
-import { MapView } from './components/MapView.tsx';
+import { MapErrorBoundary } from './components/MapErrorBoundary.tsx';
 import { ParcelDetailsCard } from './components/ParcelDetailsCard.tsx';
 import { ParcelsPanel } from './components/ParcelsPanel.tsx';
 import { SelectedStreetCard } from './components/SelectedStreetCard.tsx';
@@ -16,6 +16,13 @@ import { useStreetGeometry } from './hooks/useStreetGeometry.ts';
 import { parcelRampMaxM } from './map/layerStyle.ts';
 import { ParcelLayer } from './map/ParcelLayer.tsx';
 import { StreetLayer } from './map/StreetLayer.tsx';
+
+// Code-split: MapView is the only module that loads mapbox-gl (about 1.6 MB minified), so
+// importing it dynamically moves Mapbox into its own chunk. The page, panel and search box
+// render from the small main bundle while the map downloads. lazy() wants a module with a
+// default export, so the named export is re-wrapped. Never import MapView statically
+// anywhere else: one static import puts it, and Mapbox, back into the main bundle.
+const MapView = lazy(() => import('./components/MapView.tsx').then((m) => ({ default: m.MapView })));
 
 // Read once at startup. Vite replaces import.meta.env.* with the values from web/.env.local.
 const mapboxToken = import.meta.env.VITE_MAPBOX_TOKEN?.trim();
@@ -62,17 +69,23 @@ export function App() {
         {/* Angular: @if (token) { <app-map-view …/> } @else { … } */}
         {mapboxToken ? (
           // Layers are children of the map: they get the map instance through MapContext.
-          <MapView accessToken={mapboxToken}>
-            {parcelsData && (
-              <ParcelLayer
-                data={parcelsData}
-                rampMaxM={parcelRampMaxM(parcelsData)}
-                selectedParcelId={selectedParcel?.parcelId ?? null}
-                onSelectParcel={setSelectedParcelId}
-              />
-            )}
-            {streetData && <StreetLayer data={streetData} />}
-          </MapView>
+          // Suspense shows the fallback while the chunk downloads (Angular: @defer with
+          // @loading). The boundary catches a failed download (Angular: @defer's @error).
+          <MapErrorBoundary>
+            <Suspense fallback={<MapLoading />}>
+              <MapView accessToken={mapboxToken}>
+                {parcelsData && (
+                  <ParcelLayer
+                    data={parcelsData}
+                    rampMaxM={parcelRampMaxM(parcelsData)}
+                    selectedParcelId={selectedParcel?.parcelId ?? null}
+                    onSelectParcel={setSelectedParcelId}
+                  />
+                )}
+                {streetData && <StreetLayer data={streetData} />}
+              </MapView>
+            </Suspense>
+          </MapErrorBoundary>
         ) : (
           <MissingToken />
         )}
@@ -110,6 +123,18 @@ export function App() {
           )}
         </aside>
       </main>
+    </div>
+  );
+}
+
+/** Shown while the map's code downloads; MapView then shows its own "Loading map…" until
+ *  the style and tiles arrive, in the same place, so the two read as one loading state. */
+function MapLoading() {
+  return (
+    <div className="flex h-full items-center justify-center bg-slate-100 p-4">
+      <p role="status" className="rounded-md bg-white/90 px-4 py-2 text-sm text-slate-700 shadow">
+        Loading map…
+      </p>
     </div>
   );
 }
