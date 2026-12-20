@@ -7,3 +7,8 @@ interface ImportMetaEnv {
 interface ImportMeta {
   readonly env: ImportMetaEnv;
 }
+
+interface Window {
+  /** The loaded map, on the dev server only: for the README image script (web/e2e). */
+  __map?: import('mapbox-gl').Map;
+}

@@ -5,6 +5,28 @@ storage and spatial queries, **GeoJSON** as the interchange format, a **TypeScri
 Bun**, and a **React + Tailwind + Mapbox GL** front end. It loads Boston's open street-centerline
 and parcel data and answers questions like *"which parcels are within 50 m of this street?"*
 
+![Boston Site GIS: Boylston St through Back Bay drawn as a blue line, with the parcels within 50 m of it shaded orange, darker the nearer they are to the street. The side panel shows the street, the distance slider at 50 m, the parcel count and a color legend; one parcel is outlined and its card shows its ID, distance to the street, LOC ID, type and area](docs/images/hero.png)
+
+## See it
+
+Search for a street and pick it: the map flies to it and shades the parcels within the chosen
+distance. Widen the distance and the count updates; click a parcel for its details:
+
+![Demo: typing "boyl" lists matching streets with their neighborhoods; picking Boylston St in Boston flies the map to it and shades the parcels within 50 m; dragging the distance slider to 150 m loads more parcels and the count goes up; clicking a parcel outlines it and opens a card with its details](docs/images/demo.gif)
+
+Both images are made by a Playwright script, [web/e2e/screenshots.docs.ts](web/e2e/screenshots.docs.ts).
+With the database, API and Vite running: `cd web && bun run screenshots` (needs Google Chrome
+and ffmpeg). It waits for the map's tiles and parcels to finish drawing before each capture.
+
+## Tech stack
+
+- **Languages:** TypeScript (strict), SQL
+- **Database:** PostgreSQL 17 + PostGIS 3.5 in Docker Compose; plain-SQL migrations with a small runner; GiST and geography expression indexes
+- **Backend:** Bun, a `Bun.serve` REST API, `Bun.SQL` with parameterized queries, GeoJSON built in PostGIS
+- **Frontend:** React 19 + Vite, Tailwind CSS v4, Mapbox GL JS
+- **Data:** Boston open data (streets and parcels from data.boston.gov)
+- **Testing tools:** `bun test` (API integration tests), `tsc`, Playwright (demo images)
+
 ## Roadmap
 
 1. ✅ Repo and PostGIS database in Docker
@@ -38,6 +60,8 @@ boston-site-gis/
 │   ├── .env.example         template for web/.env.local (committed)
 │   ├── .env.local           Mapbox token (git-ignored)
 │   ├── vite.config.ts       React and Tailwind plugins, /api proxy, chunk-size limit
+│   ├── playwright.config.ts Playwright, only for the README images
+│   ├── e2e/                 screenshots.docs.ts (makes docs/images/) and its preflight checks
 │   ├── index.html
 │   ├── src/
 │   │   ├── main.tsx         mounts <App /> in StrictMode
@@ -49,6 +73,7 @@ boston-site-gis/
 │   │   └── format.ts        length, area and distance formatting
 │   ├── tsconfig.json
 │   └── package.json         scripts
+├── docs/images/             README screenshot and demo GIF
 └── README.md
 ```
 
@@ -58,6 +83,7 @@ boston-site-gis/
 - [Bun](https://bun.sh) 1.2 or later
 - `unzip` (preinstalled on macOS and most Linux distributions; the parcels download is a zip)
 - A free [Mapbox](https://account.mapbox.com/) account, for a public access token (`pk.…`)
+- Only to regenerate the README images: Google Chrome and [ffmpeg](https://ffmpeg.org/)
 
 ## Setup
 
@@ -104,7 +130,8 @@ In `web/`:
 | `bun run dev`       | Start the Vite dev server on port 5173 with hot reload               |
 | `bun run build`     | Type-check, then build the static site into `web/dist/`              |
 | `bun run preview`   | Serve the built `dist/` locally                                      |
-| `bun run typecheck` | Type-check `src/` with `tsc` (Vite strips types without checking them) |
+| `bun run typecheck` | Type-check `src/` and `e2e/` with `tsc` (Vite strips types without checking them) |
+| `bun run screenshots` | Remake `docs/images/hero.png` and `demo.gif` (needs the database, API and Vite running, and ffmpeg) |
 
 To wipe the database completely: `docker compose down -v` (deletes the volume).
 

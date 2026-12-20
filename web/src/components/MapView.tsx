@@ -48,6 +48,9 @@ export function MapView({ accessToken, children }: MapViewProps) {
       loaded = true;
       setStatus({ kind: 'ready' });
       setMap(instance);
+      // Dev server only (Vite drops this from production builds): lets the README image
+      // script (web/e2e/screenshots.docs.ts) wait for tiles and find parcels on screen.
+      if (import.meta.env.DEV) window.__map = instance;
     });
     instance.on('error', (event) => {
       // After the first load, errors are usually one missing tile: log them, keep the map.
@@ -69,6 +72,7 @@ export function MapView({ accessToken, children }: MapViewProps) {
     // In development StrictMode mounts twice, so without this there would be two maps.
     return () => {
       markMapRemoved(instance); // layer cleanups that run after this skip the dead map
+      if (import.meta.env.DEV && window.__map === instance) delete window.__map;
       setMap(null);
       instance.remove();
     };

@@ -2,6 +2,10 @@
 node_modules/
 dist/
 
+# Playwright output (web/test-results/ also holds the demo GIF's raw frames)
+test-results/
+playwright-report/
+
 # Environment / secrets: real values stay local; the .example template is committed
 .env
 .env.*
