@@ -2,8 +2,9 @@
 
 A portfolio project for practicing spatial data work end to end: **PostgreSQL + PostGIS** for
 storage and spatial queries, **GeoJSON** as the interchange format, a **TypeScript REST API on
-Bun**, and a **React + Tailwind + Mapbox GL** front end. It loads Boston's open street-centerline
-and parcel data and answers questions like *"which parcels are within 50 m of this street?"*
+Bun**, a **React + Tailwind + Mapbox GL** front end, and an **MCP server** so an AI assistant can
+ask the same questions in plain English. It loads Boston's open street-centerline and parcel data
+and answers questions like *"which parcels are within 50 m of this street?"*
 
 ![Boston Site GIS: Boylston St through Back Bay drawn as a blue line, with the parcels within 50 m of it shaded orange, darker the nearer they are to the street. The side panel shows the street, the distance slider at 50 m, the parcel count and a color legend; one parcel is outlined and its card shows its ID, distance to the street, LOC ID, type and area](docs/images/hero.png)
 
@@ -25,7 +26,8 @@ and ffmpeg). It waits for the map's tiles and parcels to finish drawing before e
 - **Backend:** Bun, a `Bun.serve` REST API, `Bun.SQL` with parameterized queries, GeoJSON built in PostGIS
 - **Frontend:** React 19 + Vite, Tailwind CSS v4, Mapbox GL JS
 - **Data:** Boston open data (streets and parcels from data.boston.gov)
-- **Testing tools:** `bun test` (API integration tests), `tsc`, Playwright (demo images)
+- **AI integration:** MCP server on the official TypeScript MCP SDK (stdio), with zod-typed, read-only tools
+- **Testing tools:** `bun test` (API integration tests, MCP server tests), `tsc`, Playwright (demo images)
 
 ## Roadmap
 
@@ -35,11 +37,11 @@ and ffmpeg). It waits for the map's tiles and parcels to finish drawing before e
 4. ✅ Bun REST API returning GeoJSON, including parcels near a street (distances in meters, parameterized queries)
 5. ✅ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
 6. ✅ `EXPLAIN ANALYZE` and query tuning
+7. ✅ MCP server, so an AI assistant can ask map questions in plain English, such as *"which
+   parcels are within 100 m of Boylston St?"*, answered through the API
 
 ### Next steps
 
-7. ⬜ MCP server, so an AI assistant can ask map questions in plain English, such as *"which
-   parcels are within 100 m of Boylston St?"*, answered through the API
 8. ⬜ Utilities layer from OpenStreetMap (such as power lines and pipelines), with a conflict
    check that flags utilities near a street
 
@@ -80,6 +82,15 @@ boston-site-gis/
 │   │   └── format.ts        length, area and distance formatting
 │   ├── tsconfig.json
 │   └── package.json         scripts
+├── mcp/                     MCP server for AI assistants (stdio)
+│   ├── src/
+│   │   ├── index.ts         starts the server on stdio
+│   │   ├── server.ts        the three tools, their schemas and descriptions
+│   │   ├── api.ts           client for the REST API
+│   │   └── server.test.ts   tests through an MCP client (fake API, real API, stdio)
+│   ├── tsconfig.json
+│   └── package.json         scripts
+├── .mcp.json                registers the MCP server with Claude Code for this repo
 ├── docs/images/             README screenshot and demo GIF
 ├── LICENSE                  MIT
 └── README.md
@@ -114,6 +125,14 @@ bun install
 bun run dev                  # opens on http://localhost:5173; /api goes to the API
 ```
 
+And for the AI assistant, the MCP server (see [MCP server](#mcp-server) for connecting it):
+
+```sh
+cd mcp
+bun install
+bun test                     # checks the tools, against the API too when it is running
+```
+
 ## Scripts
 
 In `server/`:
@@ -140,6 +159,14 @@ In `web/`:
 | `bun run preview`   | Serve the built `dist/` locally                                      |
 | `bun run typecheck` | Type-check `src/` and `e2e/` with `tsc` (Vite strips types without checking them) |
 | `bun run screenshots` | Remake `docs/images/hero.png` and `demo.gif` (needs the database, API and Vite running, and ffmpeg) |
+
+In `mcp/`:
+
+| Script              | What it does                                                        |
+| ------------------- | ------------------------------------------------------------------- |
+| `bun run start`     | Start the MCP server on stdio (an MCP client normally starts it)    |
+| `bun test`          | Test the tools through an MCP client; the real-API tests run when the API is up |
+| `bun run typecheck` | Type-check `src/` with `tsc`                                         |
 
 To wipe the database completely: `docker compose down -v` (deletes the volume).
 
@@ -278,6 +305,71 @@ How it's built:
   make it smaller. Vite's chunk-size warning limit is therefore raised to 2,000 kB, just
   above it. An error boundary shows a message if the chunk fails to download, instead of
   leaving a blank page.
+
+## MCP server
+
+[mcp/](mcp/) is a [Model Context Protocol](https://modelcontextprotocol.io) server, so an AI
+assistant such as Claude Code or Claude Desktop can answer map questions in plain English. It
+calls the REST API, so the database and API must be running; it needs no database access of its
+own.
+
+| Tool | Input | Returns |
+| ---- | ----- | ------- |
+| `search_streets` | `name` (start of a street name), `limit` | Matching streets: `streetId`, neighborhoods, length, segment count |
+| `parcels_near_street` | `streetId`, `distanceM` (up to 200), `listLimit` | Parcel count, counts within 5, 10, 25, 50 … m, and the nearest parcels |
+| `get_parcel` | `parcelId` (10 digits) | LOC ID, type, area in m², center point and an OpenStreetMap link |
+
+A question usually takes two or three calls. Asked *"How many land parcels are within 30 m of
+Boylston St in Back Bay, and what is the area of the nearest one?"*, Claude Code called
+`search_streets` ("Boylston St": one in Boston, one in Jamaica Plain), picked the Boston one,
+called `parcels_near_street` (179 parcels within 30 m) and then `get_parcel` on the nearest ones.
+It also pointed out that the city's data labels the whole 4.4 km street "Boston", so the count
+can't be narrowed to Back Bay alone.
+
+How it's built:
+
+- **Read-only tools with input and output schemas** (zod). Bad input, such as a distance over
+  200 m or a malformed parcel ID, is rejected before the API is called. Every result comes back
+  both as structured content and as the same JSON in text.
+- **Descriptions written for the assistant.** The tool descriptions and server instructions
+  explain what it would otherwise get wrong: several streets share a name (there are five
+  Washington Sts), and distances are measured from the street's centerline, so even lots facing a
+  wide avenue are 10–15 m away.
+- **No geometry in replies.** Parcel polygons would use up the assistant's context and tell it
+  little; `get_parcel` gives a center point and a map link instead.
+- **API errors become tool errors** with the API's own message ("No street with streetId 99"), so
+  the assistant can correct itself. If the API isn't running, the error says how to start it.
+- **stdio transport.** The client starts the server as a child process and talks JSON-RPC over
+  stdin and stdout, so the server logs only to stderr.
+
+### Use it from Claude Code
+
+The repo's [.mcp.json](.mcp.json) registers the server for this project: start Claude Code in the
+repo root, approve the `boston-site-gis` server when asked, and ask away. Run `bun install` in
+`mcp/` first. To add it from anywhere instead:
+
+```sh
+claude mcp add boston-site-gis -- bun /path/to/boston-site-gis/mcp/src/index.ts
+```
+
+### Use it from Claude Desktop
+
+Add it to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) and restart
+Claude Desktop. Use full paths: apps started from the Dock don't see your shell's `PATH`.
+
+```json
+{
+  "mcpServers": {
+    "boston-site-gis": {
+      "command": "/Users/you/.bun/bin/bun",
+      "args": ["/path/to/boston-site-gis/mcp/src/index.ts"]
+    }
+  }
+}
+```
+
+The API address defaults to `http://127.0.0.1:4001`; set `BOSTON_SITE_GIS_API_URL` in the
+server's `env` to change it.
 
 ## Query tuning
 

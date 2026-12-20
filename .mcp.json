@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "boston-site-gis": {
+      "command": "bun",
+      "args": ["mcp/src/index.ts"],
+      "env": { "BOSTON_SITE_GIS_API_URL": "http://127.0.0.1:4001" }
+    }
+  }
+}

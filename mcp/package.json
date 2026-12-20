@@ -1,0 +1,21 @@
+{
+  "name": "boston-site-gis-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for Boston Site GIS: lets an AI assistant ask map questions through the REST API",
+  "scripts": {
+    "start": "bun src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "typescript": "^7.1.2"
+  }
+}
