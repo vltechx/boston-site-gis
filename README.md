@@ -36,6 +36,13 @@ and ffmpeg). It waits for the map's tiles and parcels to finish drawing before e
 5. ✅ React + TypeScript + Tailwind + Mapbox GL front end (Mapbox token kept out of Git)
 6. ✅ `EXPLAIN ANALYZE` and query tuning
 
+### Next steps
+
+7. ⬜ MCP server, so an AI assistant can ask map questions in plain English, such as *"which
+   parcels are within 100 m of Boylston St?"*, answered through the API
+8. ⬜ Utilities layer from OpenStreetMap (such as power lines and pipelines), with a conflict
+   check that flags utilities near a street
+
 ## Layout
 
 ```
