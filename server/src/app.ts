@@ -1,4 +1,4 @@
-// REST API: street search, street geometry, and parcels within a distance of a street.
+// REST API: street search, street geometry, and parcels and utilities within a distance of a street.
 //
 // Every query goes through the sql`...` tagged template, so request values are sent as
 // bound parameters and never spliced into SQL text. GeoJSON is built in Postgres
@@ -10,6 +10,9 @@ import { sql } from './db.ts';
  *  200 m already returns about 2,900 parcels. */
 export const MAX_DISTANCE_M = 200;
 export const DEFAULT_DISTANCE_M = 50;
+/** Utilities near a street: a conflict check looks close in, so the radius is smaller. */
+export const MAX_UTILITY_DISTANCE_M = 100;
+export const DEFAULT_UTILITY_DISTANCE_M = 10;
 const DEFAULT_SEARCH_LIMIT = 20;
 const MAX_SEARCH_LIMIT = 50;
 /** Decimal places in GeoJSON coordinates: 6 is about 0.1 m in Boston. */
@@ -39,11 +42,11 @@ function parseInteger(raw: string | null, name: string, min: number, max: number
   return value;
 }
 
-function parseDistance(raw: string | null): number {
-  if (raw === null) return DEFAULT_DISTANCE_M;
+function parseDistance(raw: string | null, defaultM = DEFAULT_DISTANCE_M, maxM = MAX_DISTANCE_M): number {
+  if (raw === null) return defaultM;
   const value = Number(raw);
-  if (raw.trim() === '' || !Number.isFinite(value) || value <= 0 || value > MAX_DISTANCE_M) {
-    throw new HttpError(400, `distance must be a number of meters greater than 0 and at most ${MAX_DISTANCE_M}`);
+  if (raw.trim() === '' || !Number.isFinite(value) || value <= 0 || value > maxM) {
+    throw new HttpError(400, `distance must be a number of meters greater than 0 and at most ${maxM}`);
   }
   return value;
 }
@@ -173,6 +176,47 @@ async function parcelsNearStreet(streetId: number, distanceM: number): Promise<s
   return row.segmentCount === 0 ? null : row.body;
 }
 
+/**
+ * OpenStreetMap utilities within distanceM meters of any segment of the street, nearest first,
+ * as a FeatureCollection. Each has its distance to the street and crossesStreet: whether its
+ * geometry touches or crosses the street's centerline (ST_Intersects). A cable running along
+ * under the pavement a few meters off the centerline doesn't cross it; its distance shows it.
+ * Null if there is no such street.
+ */
+async function utilitiesNearStreet(streetId: number, distanceM: number): Promise<string | null> {
+  // Same shape as parcelsNearStreet: one probe of utilities_geog_gist per segment, then one
+  // row per utility with its smallest distance and whether any segment intersects it.
+  const [row] = await sql`
+    WITH segs AS (
+      SELECT geom FROM street_segments WHERE street_id = ${streetId}::int
+    ), near AS (
+      SELECT u.osm_id,
+             min(ST_Distance(u.geom::geography, s.geom::geography)) AS d,
+             bool_or(ST_Intersects(u.geom, s.geom))                  AS crosses
+      FROM segs s
+      JOIN utilities u ON ST_DWithin(u.geom::geography, s.geom::geography, ${distanceM}::float8)
+      GROUP BY u.osm_id
+    )
+    SELECT (SELECT count(*) FROM segs)::int AS "segmentCount",
+           json_build_object(
+             'type', 'FeatureCollection',
+             'features', coalesce(json_agg(json_build_object(
+               'type', 'Feature',
+               'id', u.osm_id,
+               'geometry', ST_AsGeoJSON(u.geom, ${COORD_DECIMALS})::json,
+               'properties', json_build_object(
+                 'osmId', u.osm_id, 'kind', u.kind, 'name', u.name, 'operator', u.operator,
+                 'substance', u.substance, 'location', u.location, 'voltage', u.voltage,
+                 'tags', u.tags,
+                 'distanceM', round(near.d::numeric, 1),
+                 'crossesStreet', near.crosses)
+             ) ORDER BY near.d, u.osm_id), '[]'::json)
+           )::text AS body
+    FROM near JOIN utilities u USING (osm_id)
+  `;
+  return row.segmentCount === 0 ? null : row.body;
+}
+
 /** One parcel as a Feature, or null if it doesn't exist. */
 async function parcel(parcelId: string): Promise<string | null> {
   const [row] = await sql`
@@ -233,6 +277,21 @@ export function createServer({ port, hostname = '127.0.0.1' }: ServerOptions) {
             const streetId = parseInteger(req.params.streetId, 'streetId', 1, 2_147_483_647);
             const distanceM = parseDistance(new URL(req.url).searchParams.get('distance'));
             const body = await parcelsNearStreet(streetId, distanceM);
+            if (body === null) throw new HttpError(404, `No street with streetId ${streetId}`);
+            return geojson(req, body);
+          }),
+      },
+
+      '/api/streets/:streetId/utilities': {
+        GET: (req) =>
+          handle(req, async () => {
+            const streetId = parseInteger(req.params.streetId, 'streetId', 1, 2_147_483_647);
+            const distanceM = parseDistance(
+              new URL(req.url).searchParams.get('distance'),
+              DEFAULT_UTILITY_DISTANCE_M,
+              MAX_UTILITY_DISTANCE_M,
+            );
+            const body = await utilitiesNearStreet(streetId, distanceM);
             if (body === null) throw new HttpError(404, `No street with streetId ${streetId}`);
             return geojson(req, body);
           }),

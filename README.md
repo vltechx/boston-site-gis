@@ -378,7 +378,7 @@ Desktop's amd64 emulation on Apple Silicon, so absolute times are slower than on
 compare the before and after numbers, not the totals. Each "before" run drops the index inside a
 transaction and rolls back afterwards. Plans below are trimmed (costs and buffer counts removed).
 
-Both indexes are created in [`002_geography_indexes.sql`](server/migrations/002_geography_indexes.sql).
+The parcel and street segment indexes are created in [`002_geography_indexes.sql`](server/migrations/002_geography_indexes.sql).
 
 ### Why the geometry indexes don't help
 
@@ -458,6 +458,49 @@ WHERE ST_DWithin(s.geom::geography, p.geom::geography, 50);
 Times are from a second, warm run. The first run took 770 ms, mostly JIT compilation and cold
 caches. The parcels-near-a-street query doesn't use this index, because it selects its segments
 by name.
+
+### Utilities near a street: `utilities_geog_gist`
+
+Measured on the query behind `/api/streets/{streetId}/utilities` (in
+[server/src/app.ts](server/src/app.ts)), with literal values in place of its parameters. The
+index is created in [`003_utilities.sql`](server/migrations/003_utilities.sql).
+
+| Street and distance | With `utilities_geog_gist` | Without |
+| ------------------- | -------------------------- | ------- |
+| Boylston St (58 segments), 10 m | **2.6 ms** | 294 ms |
+| Boylston St, 100 m | **4.3 ms** | 292 ms |
+| Commonwealth Ave (209 segments, 24 km), 10 m | **13.5 ms** | 1,337 ms |
+| Commonwealth Ave, 100 m | **16.8 ms** | 1,355 ms |
+
+The table holds only 257 rows, yet the index makes the query about 100 times faster. Without it,
+every segment of the street is checked against every utility: 58 × 257 = 14,906 exact geography
+distance checks for Boylston St, of which 37 match. Each check is expensive because utilities are
+long lines with many vertices (the power cables alone add up to 132 km). With the index, each
+segment's box finds about one candidate, and the exact check rejects none of them. The distance
+barely changes the time, because so few utilities are near any street.
+
+With the index (Boylston St, 10 m; the join part of the plan):
+
+```
+Nested Loop (actual time=0.041..1.764 rows=37 loops=1)
+  ->  CTE Scan on segs s (actual rows=58 loops=1)
+  ->  Index Scan using utilities_geog_gist on utilities u_1 (actual time=0.025..0.029 rows=1 loops=58)
+        Index Cond: ((geom)::geography && _st_expand((s.geom)::geography, '10'::double precision))
+        Filter: st_dwithin((geom)::geography, (s.geom)::geography, '10'::double precision, true)
+        Rows Removed by Filter: 0
+Execution Time: 2.582 ms
+```
+
+Without it:
+
+```
+Nested Loop (actual time=42.046..291.400 rows=37 loops=1)
+  Join Filter: st_dwithin((u_1.geom)::geography, (s.geom)::geography, '10'::double precision, true)
+  Rows Removed by Join Filter: 14869
+  ->  Index Scan using utilities_pkey on utilities u_1 (actual rows=257 loops=1)
+  ->  CTE Scan on segs s (actual rows=58 loops=257)
+Execution Time: 293.911 ms
+```
 
 ## Ports
 

@@ -1,7 +1,13 @@
 // Integration tests: start the API on a free port and call it over HTTP.
 // Needs the database running, migrated and seeded (bun run db:up && bun run migrate && bun run seed).
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { createServer, MAX_DISTANCE_M, type StreetSummary } from './app.ts';
+import {
+  createServer,
+  DEFAULT_UTILITY_DISTANCE_M,
+  MAX_DISTANCE_M,
+  MAX_UTILITY_DISTANCE_M,
+  type StreetSummary,
+} from './app.ts';
 import { sql } from './db.ts';
 
 let server: ReturnType<typeof createServer>;
@@ -29,6 +35,14 @@ async function boylstonStId(): Promise<number> {
   const streets = await body<StreetSummary[]>(await get('/api/streets?q=boylston%20st'));
   const street = streets.find((s) => s.name === 'Boylston St' && s.neighborhoods.includes('Boston'));
   if (!street) throw new Error('Boylston St (Boston) not found: is the database seeded?');
+  return street.streetId;
+}
+
+/** The street with this name whose neighborhoods include `neighborhood`. */
+async function streetId(name: string, neighborhood: string): Promise<number> {
+  const streets = await body<StreetSummary[]>(await get(`/api/streets?q=${encodeURIComponent(name)}`));
+  const street = streets.find((s) => s.name === name && s.neighborhoods.includes(neighborhood));
+  if (!street) throw new Error(`${name} (${neighborhood}) not found: is the database seeded?`);
   return street.streetId;
 }
 
@@ -129,6 +143,77 @@ describe('GET /api/streets/:streetId/parcels', () => {
 
   test('404 for an unknown street', async () => {
     expect((await get('/api/streets/999999/parcels')).status).toBe(404);
+  });
+});
+
+// Expectations below come from the OpenStreetMap data loaded by the seed. If a refreshed
+// download changes them, check the data before changing a test.
+describe('GET /api/streets/:streetId/utilities', () => {
+  const UTILITY_KINDS = ['power_line', 'minor_power_line', 'power_cable', 'pipeline', 'substation'];
+
+  test('returns utilities nearest first, within the distance, with the OSM tags', async () => {
+    const res = await get(`/api/streets/${await boylstonStId()}/utilities?distance=50`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('application/geo+json');
+    const fc = await body<FeatureCollection>(res);
+    const distances = fc.features.map((f) => f.properties.distanceM as number);
+    expect(fc.features.length).toBeGreaterThan(0);
+    expect(new Set(fc.features.map((f) => f.id)).size).toBe(fc.features.length);
+    expect(distances).toEqual([...distances].sort((a, b) => a - b));
+    expect(Math.max(...distances)).toBeLessThanOrEqual(50);
+    for (const { id, properties: p } of fc.features) {
+      expect(UTILITY_KINDS).toContain(p.kind as string);
+      expect(p.osmId).toBe(id);
+      expect(p.osmId).toMatch(/^(node|way|relation)\/\d+$/);
+      expect(typeof p.crossesStreet).toBe('boolean');
+      expect(typeof p.tags).toBe('object');
+    }
+  });
+
+  test(`defaults to ${DEFAULT_UTILITY_DISTANCE_M} m`, async () => {
+    const id = await boylstonStId();
+    const byDefault = await body<FeatureCollection>(await get(`/api/streets/${id}/utilities`));
+    const explicit = await body<FeatureCollection>(
+      await get(`/api/streets/${id}/utilities?distance=${DEFAULT_UTILITY_DISTANCE_M}`),
+    );
+    expect(byDefault.features.map((f) => f.id)).toEqual(explicit.features.map((f) => f.id));
+  });
+
+  test('flags utilities that cross the street; a crossing is always at 0 m', async () => {
+    // Beacon St (Boston/Brighton) is crossed by underground power cables and the Sudbury Aqueduct.
+    const fc = await body<FeatureCollection>(
+      await get(`/api/streets/${await streetId('Beacon St', 'Brighton')}/utilities?distance=10`),
+    );
+    const crossing = fc.features.filter((f) => f.properties.crossesStreet);
+    expect(crossing.length).toBeGreaterThan(0);
+    expect(crossing.every((f) => f.properties.distanceM === 0)).toBe(true);
+    expect(crossing.map((f) => f.properties.kind)).toContain('pipeline');
+  });
+
+  test('a utility alongside the street is near but does not cross it', async () => {
+    // Boylston St: one underground cable runs under the street just off its centerline.
+    const fc = await body<FeatureCollection>(await get(`/api/streets/${await boylstonStId()}/utilities?distance=10`));
+    expect(fc.features.some((f) => !f.properties.crossesStreet && (f.properties.distanceM as number) < 10)).toBe(true);
+  });
+
+  test('a street with nothing mapped nearby returns an empty collection, not an error', async () => {
+    // Tremont St in Brighton: no mapped utility within 100 m.
+    const res = await get(`/api/streets/${await streetId('Tremont St', 'Brighton')}/utilities?distance=100`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ type: 'FeatureCollection', features: [] });
+  });
+
+  test.each(['0', '-5', String(MAX_UTILITY_DISTANCE_M + 1), 'abc', ''])('rejects distance=%p with 400', async (d) => {
+    const res = await get(`/api/streets/${await boylstonStId()}/utilities?distance=${d}`);
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: `distance must be a number of meters greater than 0 and at most ${MAX_UTILITY_DISTANCE_M}`,
+    });
+  });
+
+  test('404 for an unknown street, 400 for a malformed id', async () => {
+    expect((await get('/api/streets/999999/utilities')).status).toBe(404);
+    expect((await get('/api/streets/abc/utilities')).status).toBe(400);
   });
 });
 
