@@ -1,23 +1,32 @@
-// The MCP server: three read-only tools over the REST API, so an AI assistant (Claude Code,
+// The MCP server: four read-only tools over the REST API, so an AI assistant (Claude Code,
 // Claude Desktop, any MCP client) can answer questions such as "which parcels are within
-// 100 m of Boylston St?" in plain English.
+// 100 m of Boylston St?" or "which mapped utilities run under Beacon St?" in plain English.
 //
 // A typical question takes two or three calls: search_streets turns a name into a streetId,
 // parcels_near_street counts and lists the parcels near it, get_parcel gives one parcel's
-// details. Replies leave out geometry, which would cost the assistant a lot of context and
+// details, and utilities_near_street checks the OpenStreetMap utilities along the street. Replies leave out geometry, which would cost the assistant a lot of context and
 // tell it little; get_parcel gives a parcel's center and a map link instead.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ApiError, type GisApi, type ParcelDetail } from './api.ts';
+import { ApiError, type GisApi, type ParcelDetail, UTILITY_KINDS, UTILITY_RELATIONS } from './api.ts';
 
 export const MAX_DISTANCE_M = 200; // the API's cap: wider rings return too many parcels
 const DISTANCE_THRESHOLDS_M = [5, 10, 25, 50, 100, 150, 200];
+export const MAX_UTILITY_DISTANCE_M = 100; // the API's cap for the utilities check
+
+/** Sent with every utilities answer, so "nothing mapped" is never read as "nothing there". */
+export const UTILITY_COVERAGE_NOTE =
+  'Only what OpenStreetMap maps. Boston\'s electrical transmission network (power lines, underground ' +
+  'cables, substations) is mapped well; gas, water and sewer distribution networks are almost absent. ' +
+  'No mapped utility near a street does not mean there is none.';
+export const OSM_ATTRIBUTION = 'Utility data © OpenStreetMap contributors, available under the ODbL';
 
 const INSTRUCTIONS = `Boston streets and land parcels, from the City of Boston's open data (data.boston.gov).
 Typical flow: search_streets to turn a street name into a streetId, then parcels_near_street, then get_parcel for one parcel's details.
 Several streets share a name in different neighborhoods (there are five Washington Sts): when a name matches more than one street, pick by neighborhood or ask the user which one.
-Distances are in meters, measured from the street's centerline, so on a wide avenue even the lots facing it are 10-15 m away.`;
+Distances are in meters, measured from the street's centerline, so on a wide avenue even the lots facing it are 10-15 m away.
+Utilities come from OpenStreetMap, which maps power lines, cables and substations well but buried pipes (gas, water, sewer) hardly at all: say so when an answer depends on it, and credit OpenStreetMap contributors when you report utility data.`;
 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
@@ -142,6 +151,89 @@ export function createServer(api: GisApi): McpServer {
           ...parcel.properties,
           center,
           mapUrl: `https://www.openstreetmap.org/?mlat=${center.lat}&mlon=${center.lng}#map=19/${center.lat}/${center.lng}`,
+        };
+      }),
+  );
+
+  const utilitySchema = z.object({
+    osmId: z.string().describe('e.g. "way/671168972"; see osmUrl'),
+    osmUrl: z.string(),
+    kind: z.enum(UTILITY_KINDS),
+    name: z.string().nullable(),
+    operator: z.string().nullable(),
+    voltage: z.string().nullable().describe('Volts as tagged; several circuits are separated by ";"'),
+    location: z.string().nullable().describe('underground, underwater, overhead, ... when tagged'),
+    substance: z.string().nullable().describe('Pipelines: gas, water, sewage, ... when tagged'),
+    relation: z.enum(UTILITY_RELATIONS),
+    alongStreetM: z.number().describe('Longest continuous stretch within 5 m of the centerline'),
+    distanceM: z.number(),
+  });
+
+  server.registerTool(
+    'utilities_near_street',
+    {
+      title: 'Utilities near a street',
+      description:
+        `Check which OpenStreetMap utilities lie within a distance (1-${MAX_UTILITY_DISTANCE_M} m) of a street, ` +
+        'given its streetId from search_streets: power lines (overhead by OSM definition), minor power lines, ' +
+        'power cables (underground or underwater), pipelines and substations. Each has a relation to the street: ' +
+        '"runs_along" (a continuous stretch of more than 30 m lies within 5 m of the centerline, like a cable ' +
+        'under the roadway), "crosses" (otherwise touches or crosses the centerline) or "nearby". Returns counts ' +
+        'by relation and by kind, the nearest utilities first up to listLimit, a coverage note and the ' +
+        'attribution. Coverage is uneven: buried pipes are mostly unmapped, so report an empty or pipeline-free ' +
+        'result as "none mapped", never as "none there".',
+      inputSchema: {
+        streetId: z.number().int().positive().describe('From search_streets'),
+        distanceM: z.number().gt(0).max(MAX_UTILITY_DISTANCE_M).default(10).describe('Search distance in meters'),
+        listLimit: z.number().int().min(0).max(100).default(20).describe('Most utilities to list, nearest first'),
+      },
+      outputSchema: {
+        streetId: z.number().int(),
+        distanceM: z.number(),
+        utilityCount: z.number().int(),
+        byRelation: z.object(Object.fromEntries(UTILITY_RELATIONS.map((r) => [r, z.number().int()])) as Record<
+          (typeof UTILITY_RELATIONS)[number],
+          z.ZodNumber
+        >),
+        byKind: z.object(Object.fromEntries(UTILITY_KINDS.map((k) => [k, z.number().int()])) as Record<
+          (typeof UTILITY_KINDS)[number],
+          z.ZodNumber
+        >),
+        nearest: z.array(utilitySchema),
+        listTruncated: z.boolean(),
+        coverageNote: z.string(),
+        attribution: z.string(),
+      },
+      annotations: { ...READ_ONLY, title: 'Utilities near a street' },
+    },
+    async ({ streetId, distanceM, listLimit }) =>
+      run(async () => {
+        const utilities = (await api.utilitiesNearStreet(streetId, distanceM)).map((u) => u.properties);
+        const count = <T extends string>(keys: readonly T[], of: (u: (typeof utilities)[number]) => string) =>
+          Object.fromEntries(keys.map((k) => [k, utilities.filter((u) => of(u) === k).length])) as Record<T, number>;
+        return {
+          streetId,
+          distanceM,
+          utilityCount: utilities.length,
+          byRelation: count(UTILITY_RELATIONS, (u) => u.relation),
+          byKind: count(UTILITY_KINDS, (u) => u.kind), // zeros included: "0 pipelines mapped" is an answer
+          // The API sorts nearest first. Tags beyond the useful columns are left out to keep it short.
+          nearest: utilities.slice(0, listLimit).map((u) => ({
+            osmId: u.osmId,
+            osmUrl: `https://www.openstreetmap.org/${u.osmId}`,
+            kind: u.kind,
+            name: u.name,
+            operator: u.operator,
+            voltage: u.voltage,
+            location: u.location,
+            substance: u.substance,
+            relation: u.relation,
+            alongStreetM: u.alongStreetM,
+            distanceM: u.distanceM,
+          })),
+          listTruncated: utilities.length > listLimit,
+          coverageNote: UTILITY_COVERAGE_NOTE,
+          attribution: OSM_ATTRIBUTION,
         };
       }),
   );

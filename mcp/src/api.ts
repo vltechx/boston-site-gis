@@ -30,11 +30,33 @@ export type ParcelDetail = {
   properties: { parcelId: string; locId: string | null; polyType: string | null; areaM2: number };
 };
 
+export const UTILITY_KINDS = ['power_line', 'minor_power_line', 'power_cable', 'pipeline', 'substation'] as const;
+export const UTILITY_RELATIONS = ['runs_along', 'crosses', 'nearby'] as const;
+
+/** One OpenStreetMap utility near a street (geometry left out: the tools don't return it). */
+export type NearbyUtility = {
+  type: 'Feature';
+  properties: {
+    osmId: string; // "way/123", also the path on openstreetmap.org
+    kind: (typeof UTILITY_KINDS)[number];
+    name: string | null;
+    operator: string | null;
+    substance: string | null;
+    location: string | null;
+    voltage: string | null;
+    tags: Record<string, string>;
+    distanceM: number;
+    relation: (typeof UTILITY_RELATIONS)[number];
+    alongStreetM: number;
+  };
+};
+
 /** What the MCP tools need from the API. An interface, so tests can pass a fake. */
 export type GisApi = {
   searchStreets(query: string, limit: number): Promise<StreetSummary[]>;
   parcelsNearStreet(streetId: number, distanceM: number): Promise<NearbyParcel[]>;
   parcel(parcelId: string): Promise<ParcelDetail>;
+  utilitiesNearStreet(streetId: number, distanceM: number): Promise<NearbyUtility[]>;
 };
 
 /** An API failure, with a message written for the assistant (and so for the user). */
@@ -78,5 +100,10 @@ export function createApi(baseUrl: string = DEFAULT_API_URL): GisApi {
       return body.features;
     },
     parcel: (parcelId) => get<ParcelDetail>(`/api/parcels/${encodeURIComponent(parcelId)}`),
+    utilitiesNearStreet: async (streetId, distanceM) => {
+      const params = new URLSearchParams({ distance: String(distanceM) });
+      const body = await get<{ features: NearbyUtility[] }>(`/api/streets/${streetId}/utilities?${params}`);
+      return body.features;
+    },
   };
 }

@@ -6,8 +6,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { ApiError, createApi, DEFAULT_API_URL, type GisApi, type NearbyParcel } from './api.ts';
-import { createServer } from './server.ts';
+import { ApiError, createApi, DEFAULT_API_URL, type GisApi, type NearbyParcel, type NearbyUtility } from './api.ts';
+import { createServer, OSM_ATTRIBUTION, UTILITY_COVERAGE_NOTE } from './server.ts';
 
 const square = (lng: number, lat: number) => ({
   type: 'MultiPolygon' as const,
@@ -22,6 +22,20 @@ const nearby = (parcelId: string, distanceM: number): NearbyParcel => ({
   properties: { parcelId, locId: `L_${parcelId}`, distanceM },
 });
 
+const utility = (
+  osmId: string,
+  kind: NearbyUtility['properties']['kind'],
+  relation: NearbyUtility['properties']['relation'],
+  distanceM: number,
+  alongStreetM: number,
+): NearbyUtility => ({
+  type: 'Feature',
+  properties: {
+    osmId, kind, relation, distanceM, alongStreetM,
+    name: null, operator: 'Eversource', substance: null, location: null, voltage: '115000', tags: { power: 'cable' },
+  },
+});
+
 /** Answers like the API for streetId 1 and parcel 0000000001; anything else is a 404. */
 const fakeApi: GisApi = {
   async searchStreets(query) {
@@ -33,6 +47,15 @@ const fakeApi: GisApi = {
   async parcelsNearStreet(streetId) {
     if (streetId !== 1) throw new ApiError(`No street with streetId ${streetId}`, 404);
     return [nearby('0000000001', 0), nearby('0000000002', 0), nearby('0000000003', 8.5), nearby('0000000004', 40)];
+  },
+  async utilitiesNearStreet(streetId) {
+    if (streetId !== 1) throw new ApiError(`No street with streetId ${streetId}`, 404);
+    return [
+      utility('way/1', 'power_cable', 'runs_along', 0, 240),
+      utility('way/2', 'pipeline', 'crosses', 0, 11),
+      utility('way/3', 'power_cable', 'nearby', 2.1, 3),
+      utility('relation/4', 'substation', 'nearby', 6.7, 0),
+    ];
   },
   async parcel(parcelId) {
     if (parcelId !== '0000000001') throw new ApiError(`No parcel with parcelId ${parcelId}`, 404);
@@ -62,9 +85,14 @@ describe('with a fake API', () => {
   });
   afterAll(() => client.close());
 
-  test('lists three read-only tools with input and output schemas', async () => {
+  test('lists four read-only tools with input and output schemas', async () => {
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual(['get_parcel', 'parcels_near_street', 'search_streets']);
+    expect(tools.map((t) => t.name).sort()).toEqual([
+      'get_parcel',
+      'parcels_near_street',
+      'search_streets',
+      'utilities_near_street',
+    ]);
     for (const tool of tools) {
       expect(tool.annotations?.readOnlyHint).toBe(true);
       expect(tool.inputSchema.type).toBe('object');
@@ -76,6 +104,38 @@ describe('with a fake API', () => {
     const instructions = client.getInstructions() ?? '';
     expect(instructions).toContain('search_streets');
     expect(instructions).toContain('centerline');
+    expect(instructions).toContain('OpenStreetMap');
+  });
+
+  test('utilities_near_street counts by relation and kind, zeros included, and lists nearest first', async () => {
+    const result = await client.callTool({
+      name: 'utilities_near_street',
+      arguments: { streetId: 1, distanceM: 10, listLimit: 3 },
+    });
+    expect(result.isError).toBeFalsy();
+    const out = result.structuredContent as Record<string, unknown> & { nearest: Record<string, unknown>[] };
+    expect(out).toMatchObject({
+      streetId: 1,
+      distanceM: 10,
+      utilityCount: 4,
+      byRelation: { runs_along: 1, crosses: 1, nearby: 2 },
+      byKind: { power_line: 0, minor_power_line: 0, power_cable: 2, pipeline: 1, substation: 1 },
+      listTruncated: true,
+      coverageNote: UTILITY_COVERAGE_NOTE,
+      attribution: OSM_ATTRIBUTION,
+    });
+    expect(out.nearest.map((u) => [u.osmId, u.relation])).toEqual([
+      ['way/1', 'runs_along'],
+      ['way/2', 'crosses'],
+      ['way/3', 'nearby'],
+    ]);
+    expect(out.nearest[0]).toMatchObject({ osmUrl: 'https://www.openstreetmap.org/way/1', alongStreetM: 240 });
+    expect(out.nearest[0]).not.toHaveProperty('tags'); // kept short: the useful columns only
+  });
+
+  test('utilities_near_street defaults to 10 m', async () => {
+    const result = await client.callTool({ name: 'utilities_near_street', arguments: { streetId: 1 } });
+    expect((result.structuredContent as { distanceM: number }).distanceM).toBe(10);
   });
 
   test('search_streets returns every street with the name, with its neighborhoods', async () => {
@@ -135,6 +195,7 @@ describe('with a fake API', () => {
 
   test.each([
     ['a distance over 200 m', 'parcels_near_street', { streetId: 1, distanceM: 500 }],
+    ['a utilities distance over 100 m', 'utilities_near_street', { streetId: 1, distanceM: 150 }],
     ['a distance of 0', 'parcels_near_street', { streetId: 1, distanceM: 0 }],
     ['a one-letter name', 'search_streets', { name: 'b' }],
     ['a malformed parcel ID', 'get_parcel', { parcelId: '12345' }],
@@ -174,6 +235,36 @@ describe.skipIf(!apiUp)('against the real API', () => {
     await client.close();
   });
 
+  test('answers "which mapped utilities run along or cross Beacon St in Brighton?"', async () => {
+    const client = await connect(createApi(apiUrl));
+    const search = await client.callTool({ name: 'search_streets', arguments: { name: 'Beacon St' } });
+    const { streets } = search.structuredContent as { streets: { streetId: number; neighborhoods: string[] }[] };
+    const beacon = streets.find((s) => s.neighborhoods.includes('Brighton'))!;
+
+    const result = await client.callTool({ name: 'utilities_near_street', arguments: { streetId: beacon.streetId, distanceM: 10 } });
+    const out = result.structuredContent as {
+      utilityCount: number;
+      byRelation: Record<string, number>;
+      byKind: Record<string, number>;
+      nearest: { osmId: string; relation: string; alongStreetM: number }[];
+    };
+    // From the OpenStreetMap data the seed loaded; see the API tests for the same street.
+    expect(out.byRelation).toEqual({ runs_along: 1, crosses: 3, nearby: 0 });
+    expect(out.byKind.pipeline).toBe(1);
+    expect(out.nearest.find((u) => u.osmId === 'way/671168972')).toMatchObject({ relation: 'runs_along', alongStreetM: 37 });
+    await client.close();
+  });
+
+  test('a street with no mapped utilities says so, with the coverage note', async () => {
+    const client = await connect(createApi(apiUrl));
+    const search = await client.callTool({ name: 'search_streets', arguments: { name: 'Tremont St' } });
+    const { streets } = search.structuredContent as { streets: { streetId: number; neighborhoods: string[] }[] };
+    const tremont = streets.find((s) => s.neighborhoods.includes('Brighton'))!;
+    const result = await client.callTool({ name: 'utilities_near_street', arguments: { streetId: tremont.streetId, distanceM: 100 } });
+    expect(result.structuredContent).toMatchObject({ utilityCount: 0, nearest: [], coverageNote: UTILITY_COVERAGE_NOTE });
+    await client.close();
+  });
+
   test('works over stdio, started the way Claude Code starts it', async () => {
     const client = new Client({ name: 'test', version: '0' });
     await client.connect(
@@ -186,7 +277,7 @@ describe.skipIf(!apiUp)('against the real API', () => {
       }),
     );
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(3);
+    expect(tools).toHaveLength(4);
     const result = await client.callTool({ name: 'search_streets', arguments: { name: 'commonwealth', limit: 5 } });
     expect(result.isError).toBeFalsy();
     expect((result.structuredContent as { streets: unknown[] }).streets.length).toBeGreaterThan(0);
