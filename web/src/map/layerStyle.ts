@@ -1,7 +1,7 @@
 // Ids and colors shared between the layer components and the panels that explain them.
 // A plain module, not a component file: Vite's Fast Refresh keeps component state across
 // edits only in files that export nothing but components.
-import type { NearbyParcelsGeoJson, UtilityKind } from '../api/types.ts';
+import type { NearbyParcelsGeoJson, UtilityKind, UtilityRelation } from '../api/types.ts';
 
 /** Layer ids. Bottom to top: parcels, the street, utilities, then the basemap's labels.
  *  Utilities sit above the street so a cable under the pavement isn't hidden by its line. */
@@ -13,7 +13,8 @@ export const LAYER_IDS = {
   parcelSelected: 'nearby-parcels-selected',
   utilityAreaFill: 'nearby-utilities-area-fill', // lowest utility layer: others go below it
   utilityAreaOutline: 'nearby-utilities-area-outline',
-  utilityConflict: 'nearby-utilities-conflict', // red halo under lines that cross the street
+  utilityRunsAlong: 'nearby-utilities-runs-along', // yellow halo under lines that run along the street
+  utilityCrossing: 'nearby-utilities-crossing', // red halo under utilities that cross the street
   utilitySolidLines: 'nearby-utilities-solid-lines',
   utilityDashedLines: 'nearby-utilities-dashed-lines',
   utilityPoints: 'nearby-utilities-points',
@@ -38,8 +39,12 @@ export const UTILITY_STYLE: Record<UtilityKind, { label: string; color: string; 
   substation: { label: 'Substation', color: '#7c3aed', dashed: false },
 };
 
-/** The halo under utilities that cross the street. */
-export const UTILITY_CONFLICT_COLOR = '#dc2626'; // red-600
+/** Halos under the utilities that conflict with the street, and how each relation reads. */
+export const UTILITY_RELATION_STYLE: Record<UtilityRelation, { label: string; haloColor: string | null }> = {
+  runs_along: { label: 'Runs along the street', haloColor: '#eab308' }, // yellow-500
+  crosses: { label: 'Crosses the street', haloColor: '#dc2626' }, // red-600
+  nearby: { label: 'Near the street', haloColor: null },
+};
 
 /** Credit for the utilities layer's data, shown in the map's attribution control. */
 export const OSM_UTILITIES_ATTRIBUTION =

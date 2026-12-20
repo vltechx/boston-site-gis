@@ -1,7 +1,7 @@
 import { useId } from 'react';
-import type { UtilityKind, UtilityProperties } from '../api/types.ts';
+import type { UtilityKind, UtilityProperties, UtilityRelation } from '../api/types.ts';
 import { UTILITY_DISTANCES } from '../hooks/useUtilitiesNearStreet.ts';
-import { UTILITY_CONFLICT_COLOR, UTILITY_STYLE } from '../map/layerStyle.ts';
+import { UTILITY_RELATION_STYLE, UTILITY_STYLE } from '../map/layerStyle.ts';
 
 type UtilitiesPanelProps = {
   enabled: boolean;
@@ -90,32 +90,33 @@ function UtilitySummary({ distanceM, utilities, loading, error }: UtilitiesPanel
     );
   }
 
-  const areas = utilities.filter((u) => u.kind === 'substation').length;
-  const lines = utilities.length - areas;
-  const crossing = utilities.filter((u) => u.crossesStreet).length;
+  const runsAlong = utilities.filter((u) => u.relation === 'runs_along').length;
+  const crosses = utilities.filter((u) => u.relation === 'crosses').length;
   const kinds = [...new Set(utilities.map((u) => u.kind))];
-  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  const relations = (['runs_along', 'crosses'] as const).filter((r) => (r === 'runs_along' ? runsAlong : crosses) > 0);
+  // "7 utilities within 10 m: 2 run along the street, 2 cross it"
+  const conflicts = [
+    runsAlong > 0 && `${runsAlong} ${runsAlong === 1 ? 'runs' : 'run'} along the street`,
+    crosses > 0 && `${crosses} ${crosses === 1 ? 'crosses' : 'cross'} it`,
+  ].filter(Boolean);
 
   return (
     <div className={`flex flex-col gap-1 ${loading ? 'opacity-40' : ''}`}>
       <p aria-live="polite" className="text-xs text-slate-900">
         <span className="font-semibold">
-          {[
-            lines > 0 && plural(lines, 'utility line', 'utility lines'),
-            areas > 0 && plural(areas, 'substation', 'substations'),
-          ]
-            .filter(Boolean)
-            .join(' and ')}
+          {utilities.length} {utilities.length === 1 ? 'utility' : 'utilities'}
         </span>{' '}
         within {distanceM} m
-        {crossing > 0 && (
+        {conflicts.length > 0 ? (
           <>
-            , <span className="font-semibold text-red-700">{crossing} crossing</span>
+            : <span className="font-semibold text-red-700">{conflicts.join(', ')}</span>
           </>
+        ) : (
+          ', none on or across the street'
         )}
         {loading && <span className="text-slate-500"> · Loading…</span>}
       </p>
-      <Legend kinds={kinds} hasCrossing={crossing > 0} />
+      <Legend kinds={kinds} relations={relations} />
       <p className="text-[11px] text-slate-500">
         Only what OpenStreetMap maps: Boston's gas, water and sewer networks are mostly missing.
       </p>
@@ -123,8 +124,8 @@ function UtilitySummary({ distanceM, utilities, loading, error }: UtilitiesPanel
   );
 }
 
-/** One row per kind on the map, plus the conflict halo when something crosses the street. */
-function Legend({ kinds, hasCrossing }: { kinds: UtilityKind[]; hasCrossing: boolean }) {
+/** One row per kind on the map, plus a halo row per conflict that is on the map. */
+function Legend({ kinds, relations }: { kinds: UtilityKind[]; relations: UtilityRelation[] }) {
   return (
     <ul aria-label="Utilities legend" className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[11px] text-slate-600">
       {kinds.map((kind) => (
@@ -133,14 +134,14 @@ function Legend({ kinds, hasCrossing }: { kinds: UtilityKind[]; hasCrossing: boo
           {UTILITY_STYLE[kind].label}
         </li>
       ))}
-      {hasCrossing && (
-        <li className="flex items-center gap-1.5">
+      {relations.map((relation) => (
+        <li key={relation} className="flex items-center gap-1.5">
           <svg width="18" height="8" aria-hidden="true">
-            <rect x="0" y="1" width="18" height="6" rx="3" fill={UTILITY_CONFLICT_COLOR} opacity="0.45" />
+            <rect x="0" y="1" width="18" height="6" rx="3" fill={UTILITY_RELATION_STYLE[relation].haloColor!} opacity="0.5" />
           </svg>
-          Crosses the street
+          {UTILITY_RELATION_STYLE[relation].label}
         </li>
-      )}
+      ))}
     </ul>
   );
 }

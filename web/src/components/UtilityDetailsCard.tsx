@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { UtilityProperties } from '../api/types.ts';
 import { formatVoltage } from '../format.ts';
-import { UTILITY_STYLE } from '../map/layerStyle.ts';
+import { UTILITY_RELATION_STYLE, UTILITY_STYLE } from '../map/layerStyle.ts';
 
 type UtilityDetailsCardProps = {
   utility: UtilityProperties;
@@ -10,7 +10,7 @@ type UtilityDetailsCardProps = {
 
 /** A clicked utility: its kind, the tags that matter, every OSM tag, and a link to the source. */
 export function UtilityDetailsCard({ utility, onClose }: UtilityDetailsCardProps) {
-  const { osmId, kind, name, operator, voltage, location, substance, tags, distanceM, crossesStreet } = utility;
+  const { osmId, kind, name, operator, voltage, location, substance, tags, distanceM, relation, alongStreetM } = utility;
   const kindLabel = UTILITY_STYLE[kind].label;
   const tagEntries = Object.entries(tags).sort(([a], [b]) => a.localeCompare(b));
 
@@ -31,13 +31,15 @@ export function UtilityDetailsCard({ utility, onClose }: UtilityDetailsCardProps
         </button>
       </div>
       <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
-        <Row label="Distance to street">
-          {crossesStreet ? (
-            <span className="font-semibold text-red-700">0 m (crosses the street)</span>
-          ) : (
-            `${distanceM.toFixed(1)} m`
+        <Row label="Street">
+          <span className={relation === 'nearby' ? '' : 'font-semibold text-red-700'}>
+            {UTILITY_RELATION_STYLE[relation].label}
+          </span>
+          {relation === 'runs_along' && (
+            <span className="text-slate-500"> ({Math.round(alongStreetM)} m within 5 m of the centerline)</span>
           )}
         </Row>
+        <Row label="Distance">{distanceM.toFixed(1)} m from the centerline</Row>
         {/* Only what OSM tags: an untagged value is left out, not guessed. */}
         {operator && <Row label="Operator">{operator}</Row>}
         {voltage && <Row label="Voltage">{formatVoltage(voltage)}</Row>}

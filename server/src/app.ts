@@ -13,6 +13,15 @@ export const DEFAULT_DISTANCE_M = 50;
 /** Utilities near a street: a conflict check looks close in, so the radius is smaller. */
 export const MAX_UTILITY_DISTANCE_M = 100;
 export const DEFAULT_UTILITY_DISTANCE_M = 10;
+/** A utility "runs along" the street when a continuous stretch of it longer than
+ *  RUNS_ALONG_MIN_M meters lies within RUNS_ALONG_BAND_M meters of the street's centerline: a
+ *  cable under the roadway, say. Continuous, so a line that crosses the street twice (two short
+ *  stretches) still counts as crossing it. */
+export const RUNS_ALONG_BAND_M = 5;
+export const RUNS_ALONG_MIN_M = 30;
+/** Massachusetts State Plane (NAD83, Mainland zone), in meters: lengths and buffers in Boston
+ *  are accurate to well under a centimeter per kilometer there. */
+const MA_STATE_PLANE_M = 26986;
 const DEFAULT_SEARCH_LIMIT = 20;
 const MAX_SEARCH_LIMIT = 50;
 /** Decimal places in GeoJSON coordinates: 6 is about 0.1 m in Boston. */
@@ -178,41 +187,71 @@ async function parcelsNearStreet(streetId: number, distanceM: number): Promise<s
 
 /**
  * OpenStreetMap utilities within distanceM meters of any segment of the street, nearest first,
- * as a FeatureCollection. Each has its distance to the street and crossesStreet: whether its
- * geometry touches or crosses the street's centerline (ST_Intersects). A cable running along
- * under the pavement a few meters off the centerline doesn't cross it; its distance shows it.
- * Null if there is no such street.
+ * as a FeatureCollection. Each has its distance to the street and its relation to it:
+ *
+ * - runs_along: a continuous stretch longer than RUNS_ALONG_MIN_M meters lies within
+ *   RUNS_ALONG_BAND_M meters of the centerline, like a cable under the roadway;
+ * - crosses: otherwise touches or crosses the centerline;
+ * - nearby: neither.
+ *
+ * alongStreetM is the length of that longest stretch, so the reason for runs_along is visible.
+ * A crossing at a shallow angle also spends a while in the band (10 m / sin(angle): about 37 m
+ * at 16 degrees), so a very shallow crossing can count as running along; for a conflict check
+ * that is fair, since that much of it lies under the roadway. Only lines get a length:
+ * substation areas can cross or be nearby. Null if there is no such street.
  */
 async function utilitiesNearStreet(streetId: number, distanceM: number): Promise<string | null> {
-  // Same shape as parcelsNearStreet: one probe of utilities_geog_gist per segment, then one
-  // row per utility with its smallest distance and whether any segment intersects it.
   const [row] = await sql`
     WITH segs AS (
       SELECT geom FROM street_segments WHERE street_id = ${streetId}::int
     ), near AS (
+      -- Which utilities are near, as for parcels: one probe of utilities_geog_gist per segment,
+      -- then one row per utility with its smallest distance and whether any segment touches it.
       SELECT u.osm_id,
              min(ST_Distance(u.geom::geography, s.geom::geography)) AS d,
-             bool_or(ST_Intersects(u.geom, s.geom))                  AS crosses
+             bool_or(ST_Intersects(u.geom, s.geom))                  AS touches
       FROM segs s
       JOIN utilities u ON ST_DWithin(u.geom::geography, s.geom::geography, ${distanceM}::float8)
       GROUP BY u.osm_id
+    ), band AS (
+      -- The whole street as one shape, in meters, widened into a band around its centerline.
+      -- One band for the street (not one per segment), so a cable isn't counted twice where
+      -- two segments meet.
+      SELECT ST_Buffer(ST_Union(ST_Transform(geom, ${MA_STATE_PLANE_M}::int)), ${RUNS_ALONG_BAND_M}::float8) AS geom
+      FROM segs
+    ), measured AS (
+      -- The longest continuous stretch of each nearby line inside the band. ST_Intersection
+      -- cuts the line where it enters and leaves the band; ST_LineMerge rejoins pieces split at
+      -- the line's own vertices; ST_Dump lists the stretches; the longest one counts. Only the
+      -- few utilities found above are measured, and only lines: areas get 0.
+      SELECT u.osm_id, u.kind, u.name, u.operator, u.substance, u.location, u.voltage, u.tags,
+             u.geom, near.d, near.touches,
+             CASE WHEN ST_Dimension(u.geom) = 1 THEN (
+               SELECT coalesce(max(ST_Length(stretch.geom)), 0)
+               FROM ST_Dump(ST_LineMerge(ST_CollectionExtract(
+                      ST_Intersection(ST_Transform(u.geom, ${MA_STATE_PLANE_M}::int), band.geom), 2))) AS stretch
+             ) ELSE 0 END AS along_m
+      FROM near JOIN utilities u USING (osm_id) CROSS JOIN band
     )
     SELECT (SELECT count(*) FROM segs)::int AS "segmentCount",
            json_build_object(
              'type', 'FeatureCollection',
              'features', coalesce(json_agg(json_build_object(
                'type', 'Feature',
-               'id', u.osm_id,
-               'geometry', ST_AsGeoJSON(u.geom, ${COORD_DECIMALS})::json,
+               'id', osm_id,
+               'geometry', ST_AsGeoJSON(geom, ${COORD_DECIMALS})::json,
                'properties', json_build_object(
-                 'osmId', u.osm_id, 'kind', u.kind, 'name', u.name, 'operator', u.operator,
-                 'substance', u.substance, 'location', u.location, 'voltage', u.voltage,
-                 'tags', u.tags,
-                 'distanceM', round(near.d::numeric, 1),
-                 'crossesStreet', near.crosses)
-             ) ORDER BY near.d, u.osm_id), '[]'::json)
+                 'osmId', osm_id, 'kind', kind, 'name', name, 'operator', operator,
+                 'substance', substance, 'location', location, 'voltage', voltage,
+                 'tags', tags,
+                 'distanceM', round(d::numeric, 1),
+                 'relation', CASE WHEN along_m > ${RUNS_ALONG_MIN_M}::float8 THEN 'runs_along'
+                                  WHEN touches THEN 'crosses'
+                                  ELSE 'nearby' END,
+                 'alongStreetM', round(along_m::numeric))
+             ) ORDER BY d, osm_id), '[]'::json)
            )::text AS body
-    FROM near JOIN utilities u USING (osm_id)
+    FROM measured
   `;
   return row.segmentCount === 0 ? null : row.body;
 }

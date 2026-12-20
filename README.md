@@ -467,39 +467,43 @@ index is created in [`003_utilities.sql`](server/migrations/003_utilities.sql).
 
 | Street and distance | With `utilities_geog_gist` | Without |
 | ------------------- | -------------------------- | ------- |
-| Boylston St (58 segments), 10 m | **2.6 ms** | 294 ms |
-| Boylston St, 100 m | **4.3 ms** | 292 ms |
-| Commonwealth Ave (209 segments, 24 km), 10 m | **13.5 ms** | 1,337 ms |
-| Commonwealth Ave, 100 m | **16.8 ms** | 1,355 ms |
+| Boylston St (58 segments), 10 m | **13.4 ms** | 311 ms |
+| Boylston St, 100 m | **14.7 ms** | 309 ms |
+| Commonwealth Ave (209 segments, 24 km), 10 m | **53.9 ms** | 1,497 ms |
+| Commonwealth Ave, 100 m | **59.1 ms** | 1,498 ms |
 
-The table holds only 257 rows, yet the index makes the query about 100 times faster. Without it,
-every segment of the street is checked against every utility: 58 × 257 = 14,906 exact geography
-distance checks for Boylston St, of which 37 match. Each check is expensive because utilities are
-long lines with many vertices (the power cables alone add up to 132 km). With the index, each
-segment's box finds about one candidate, and the exact check rejects none of them. The distance
-barely changes the time, because so few utilities are near any street.
+The table holds only 257 rows, yet the index makes the search about 25 times faster. Without
+it, every segment of the street is checked against every utility: 58 × 257 = 14,906 exact
+geography distance checks for Boylston St, of which 37 match. Each check is expensive because
+utilities are long lines with many vertices (the power cables alone add up to 132 km). With the
+index, each segment's box finds about one candidate, and the exact check rejects none of them.
+The distance barely changes the time, because so few utilities are near any street.
 
-With the index (Boylston St, 10 m; the join part of the plan):
+Most of the remaining time goes to classifying what was found as `runs_along`, `crosses` or
+`nearby` (`utilitiesNearStreet` in [server/src/app.ts](server/src/app.ts)): merging the street's segments
+into one line and widening it into a 5 m band takes 9.3 of Boylston St's 13.4 ms. Measuring
+the 7 utilities against that band takes about 1.4 ms.
+
+With the index (Boylston St, 10 m; the search part of the plan):
 
 ```
-Nested Loop (actual time=0.041..1.764 rows=37 loops=1)
+Nested Loop (actual time=0.038..1.798 rows=37 loops=1)
   ->  CTE Scan on segs s (actual rows=58 loops=1)
-  ->  Index Scan using utilities_geog_gist on utilities u_1 (actual time=0.025..0.029 rows=1 loops=58)
+  ->  Index Scan using utilities_geog_gist on utilities u_1 (actual time=0.026..0.029 rows=1 loops=58)
         Index Cond: ((geom)::geography && _st_expand((s.geom)::geography, '10'::double precision))
         Filter: st_dwithin((geom)::geography, (s.geom)::geography, '10'::double precision, true)
-        Rows Removed by Filter: 0
-Execution Time: 2.582 ms
+Execution Time: 13.396 ms
 ```
 
 Without it:
 
 ```
-Nested Loop (actual time=42.046..291.400 rows=37 loops=1)
+Nested Loop (actual time=45.992..296.739 rows=37 loops=1)
   Join Filter: st_dwithin((u_1.geom)::geography, (s.geom)::geography, '10'::double precision, true)
   Rows Removed by Join Filter: 14869
   ->  Index Scan using utilities_pkey on utilities u_1 (actual rows=257 loops=1)
   ->  CTE Scan on segs s (actual rows=58 loops=257)
-Execution Time: 293.911 ms
+Execution Time: 310.591 ms
 ```
 
 ## Ports

@@ -1,9 +1,10 @@
-// Draws the OpenStreetMap utilities near the selected street, styled by kind, with a red halo
-// under those that cross the street. Renders no DOM; each effect owns one concern.
+// Draws the OpenStreetMap utilities near the selected street, styled by kind, with a halo under
+// those in conflict with it: yellow where one runs along the street, red where one crosses it.
+// Renders no DOM; each effect owns one concern.
 import type { ExpressionSpecification, FilterSpecification, GeoJSONSource } from 'mapbox-gl';
 import { useEffect } from 'react';
 import type { NearbyUtilitiesGeoJson, UtilityKind } from '../api/types.ts';
-import { LAYER_IDS, OSM_UTILITIES_ATTRIBUTION, UTILITY_CONFLICT_COLOR, UTILITY_STYLE } from './layerStyle.ts';
+import { LAYER_IDS, OSM_UTILITIES_ATTRIBUTION, UTILITY_RELATION_STYLE, UTILITY_STYLE } from './layerStyle.ts';
 import { insertBefore, isMapRemoved, useMap } from './MapContext.ts';
 
 const SOURCE_ID = 'nearby-utilities';
@@ -57,20 +58,25 @@ export function UtilityLayer({ data, selectedOsmId }: UtilityLayerProps) {
       filter: IS_AREA,
       paint: { 'line-color': KIND_COLOR, 'line-width': 1.5 },
     });
-    add({
-      // A soft red band under anything that crosses the street: the conflicts.
-      id: LAYER_IDS.utilityConflict,
-      type: 'line',
-      source: SOURCE_ID,
-      filter: ['all', ['==', ['get', 'crossesStreet'], true], ['!', IS_POINT]],
-      layout: { 'line-cap': 'round', 'line-join': 'round' },
-      paint: {
-        'line-color': UTILITY_CONFLICT_COLOR,
-        'line-opacity': 0.45,
-        'line-blur': 2,
-        'line-width': ['interpolate', ['linear'], ['zoom'], 12, 8, 17, 18],
-      },
-    });
+    // Soft bands under the conflicts: one layer per relation, so each has its own color.
+    for (const [id, relation] of [
+      [LAYER_IDS.utilityRunsAlong, 'runs_along'],
+      [LAYER_IDS.utilityCrossing, 'crosses'],
+    ] as const) {
+      add({
+        id,
+        type: 'line',
+        source: SOURCE_ID,
+        filter: ['all', ['==', ['get', 'relation'], relation], ['!', IS_POINT]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-color': UTILITY_RELATION_STYLE[relation].haloColor!,
+          'line-opacity': relation === 'runs_along' ? 0.55 : 0.45,
+          'line-blur': 2,
+          'line-width': ['interpolate', ['linear'], ['zoom'], 12, 8, 17, 18],
+        },
+      });
+    }
     add({
       // A dark casing under the selected utility (its color stays visible on top).
       id: LAYER_IDS.utilitySelected,
@@ -117,7 +123,8 @@ export function UtilityLayer({ data, selectedOsmId }: UtilityLayerProps) {
         LAYER_IDS.utilityDashedLines,
         LAYER_IDS.utilitySolidLines,
         LAYER_IDS.utilitySelected,
-        LAYER_IDS.utilityConflict,
+        LAYER_IDS.utilityCrossing,
+        LAYER_IDS.utilityRunsAlong,
         LAYER_IDS.utilityAreaOutline,
         LAYER_IDS.utilityAreaFill,
       ])

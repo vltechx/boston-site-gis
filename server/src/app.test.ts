@@ -6,6 +6,7 @@ import {
   DEFAULT_UTILITY_DISTANCE_M,
   MAX_DISTANCE_M,
   MAX_UTILITY_DISTANCE_M,
+  RUNS_ALONG_MIN_M,
   type StreetSummary,
 } from './app.ts';
 import { sql } from './db.ts';
@@ -165,7 +166,8 @@ describe('GET /api/streets/:streetId/utilities', () => {
       expect(UTILITY_KINDS).toContain(p.kind as string);
       expect(p.osmId).toBe(id);
       expect(p.osmId).toMatch(/^(node|way|relation)\/\d+$/);
-      expect(typeof p.crossesStreet).toBe('boolean');
+      expect(['runs_along', 'crosses', 'nearby']).toContain(p.relation as string);
+      expect(p.alongStreetM).toBeGreaterThanOrEqual(0);
       expect(typeof p.tags).toBe('object');
     }
   });
@@ -179,21 +181,47 @@ describe('GET /api/streets/:streetId/utilities', () => {
     expect(byDefault.features.map((f) => f.id)).toEqual(explicit.features.map((f) => f.id));
   });
 
-  test('flags utilities that cross the street; a crossing is always at 0 m', async () => {
-    // Beacon St (Boston/Brighton) is crossed by underground power cables and the Sudbury Aqueduct.
-    const fc = await body<FeatureCollection>(
-      await get(`/api/streets/${await streetId('Beacon St', 'Brighton')}/utilities?distance=10`),
-    );
-    const crossing = fc.features.filter((f) => f.properties.crossesStreet);
-    expect(crossing.length).toBeGreaterThan(0);
-    expect(crossing.every((f) => f.properties.distanceM === 0)).toBe(true);
-    expect(crossing.map((f) => f.properties.kind)).toContain('pipeline');
+  /** Each utility near the street, as "osmId relation alongStreetM". */
+  async function relations(id: number, distanceM = 10): Promise<Map<string, Feature['properties']>> {
+    const fc = await body<FeatureCollection>(await get(`/api/streets/${id}/utilities?distance=${distanceM}`));
+    return new Map(fc.features.map((f) => [f.id as string, f.properties]));
+  }
+
+  test('the three relations follow their definitions on several streets', async () => {
+    const streets = [await boylstonStId(), await streetId('Beacon St', 'Brighton'), await streetId('Commonwealth Ave', 'Brighton')];
+    for (const id of streets) {
+      for (const p of (await relations(id, 50)).values()) {
+        const along = p.alongStreetM as number;
+        if (p.relation === 'runs_along') expect(along).toBeGreaterThan(RUNS_ALONG_MIN_M);
+        else expect(along).toBeLessThanOrEqual(RUNS_ALONG_MIN_M);
+        if (p.relation === 'crosses') expect(p.distanceM).toBe(0); // touches the centerline
+        if (p.relation === 'nearby') expect(p.distanceM).toBeGreaterThan(0);
+        if (p.kind === 'substation') expect(along).toBe(0); // areas never run along
+      }
+    }
   });
 
-  test('a utility alongside the street is near but does not cross it', async () => {
-    // Boylston St: one underground cable runs under the street just off its centerline.
-    const fc = await body<FeatureCollection>(await get(`/api/streets/${await boylstonStId()}/utilities?distance=10`));
-    expect(fc.features.some((f) => !f.properties.crossesStreet && (f.properties.distanceM as number) < 10)).toBe(true);
+  test('cables under Boylston St run along it; ones just off it are only nearby', async () => {
+    const near = await relations(await boylstonStId());
+    // The Carver Street - Scotia - Brighton 115 kV cable follows Boylston St for about 1.6 km.
+    expect(near.get('way/382228670')).toMatchObject({ relation: 'runs_along', distanceM: 0 });
+    expect(near.get('way/382228670')!.alongStreetM).toBeGreaterThan(1000);
+    // 0.5 m from the centerline, but only a few meters of it are within the 5 m band.
+    expect(near.get('way/382250170')).toMatchObject({ relation: 'nearby', distanceM: 0.5 });
+  });
+
+  test('two short crossings are still crossings, not "runs along"', async () => {
+    // This cable crosses Beacon St twice: two 16 m stretches in the band, 32 m in total. The
+    // rule looks at the longest continuous stretch, so it stays a crossing.
+    const near = await relations(await streetId('Beacon St', 'Brighton'));
+    expect(near.get('way/1340201128')).toMatchObject({ relation: 'crosses', alongStreetM: 16 });
+    // The Sudbury Aqueduct crosses at a shallow angle: 37 m of it lie under the roadway.
+    expect(near.get('way/671168972')).toMatchObject({ kind: 'pipeline', relation: 'runs_along', alongStreetM: 37 });
+  });
+
+  test('a substation area near the street is nearby, with no length along it', async () => {
+    const near = await relations(await streetId('Commonwealth Ave', 'Brighton'));
+    expect(near.get('relation/20665057')).toMatchObject({ kind: 'substation', relation: 'nearby', alongStreetM: 0 });
   });
 
   test('a street with nothing mapped nearby returns an empty collection, not an error', async () => {

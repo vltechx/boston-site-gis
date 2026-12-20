@@ -44,6 +44,12 @@ export type ParcelDetail = Feature<
  *  buried or submarine power is mapped as power_cable. */
 export type UtilityKind = 'power_line' | 'minor_power_line' | 'power_cable' | 'pipeline' | 'substation';
 
+/** How a utility relates to the street (see utilitiesNearStreet in server/src/app.ts):
+ *  - runs_along: a continuous stretch of more than 30 m lies within 5 m of the centerline;
+ *  - crosses: otherwise touches or crosses the centerline;
+ *  - nearby: neither. */
+export type UtilityRelation = 'runs_along' | 'crosses' | 'nearby';
+
 /** Properties of each utility in GET /api/streets/{streetId}/utilities?distance=. Tag-based
  *  fields are null when OpenStreetMap doesn't say; nothing is filled in by guesswork. */
 export type UtilityProperties = {
@@ -56,7 +62,8 @@ export type UtilityProperties = {
   voltage: string | null; // volts as tagged; may list several ("345000;115000")
   tags: Record<string, string>;
   distanceM: number; // to the street's centerline, 0.1 m precision
-  crossesStreet: boolean; // touches or crosses the centerline
+  relation: UtilityRelation;
+  alongStreetM: number; // longest continuous stretch within 5 m of the centerline (0 for areas)
 };
 
 /** GET /api/streets/{streetId}/utilities?distance=: utilities near the street, nearest first. */
