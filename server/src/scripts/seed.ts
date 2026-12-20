@@ -1,12 +1,15 @@
 // Downloads Boston open data GeoJSON from data.boston.gov into server/data/ (git-ignored)
-// and loads it into street_segments and parcels with ST_GeomFromGeoJSON.
+// and loads it into street_segments and parcels with ST_GeomFromGeoJSON. Also loads the
+// utilities from OpenStreetMap (see fetch-utilities.ts) into utilities.
 //
-// Re-runnable: each run replaces both tables' contents in one transaction.
-// Downloads are cached; pass --refresh to fetch them again.
+// Re-runnable: each run replaces all three tables' contents in one transaction.
+// Downloads are cached; pass --refresh to fetch them again (Overpass included).
 import { mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SQL } from 'bun';
 import { sql } from '../db.ts';
+import type { UtilityFeature } from '../osm/utilities.ts';
+import { fetchUtilities } from './fetch-utilities.ts';
 
 const DATA_DIR = join(import.meta.dir, '../../data');
 const BATCH_SIZE = 1000;
@@ -26,6 +29,7 @@ const PARCELS_ZIP = join(DATA_DIR, 'parcels_2025_geojson.zip');
 const PARCELS_FILE = join(DATA_DIR, 'Parcels_2025.geojson');
 
 type Feature = { type: 'Feature'; geometry: unknown; properties: Record<string, unknown> | null };
+type Stats = Record<string, number>;
 
 /** Downloads url to path unless it is already cached. Writes to .part first, so an
  *  interrupted download never leaves a truncated file that looks cached. */
@@ -156,6 +160,54 @@ async function loadParcels(tx: SQL, features: Feature[]): Promise<Record<string,
   };
 }
 
+/** Loads utilities through a staging table, like parcels, to repair and filter them. */
+async function loadUtilities(tx: SQL, features: UtilityFeature[]): Promise<Stats> {
+  await tx`
+    CREATE TEMP TABLE utilities_stage (
+      osm_id text, kind text, name text, operator text, substance text,
+      location text, voltage text, tags jsonb, geom geometry
+    ) ON COMMIT DROP
+  `;
+  const keys = ['osmId', 'kind', 'name', 'operator', 'substance', 'location', 'voltage', 'tags'];
+  for (const batch of batches(features as unknown as Feature[], keys)) {
+    await tx`
+      INSERT INTO utilities_stage (osm_id, kind, name, operator, substance, location, voltage, tags, geom)
+      SELECT f->>'osmId', f->>'kind', f->>'name', f->>'operator', f->>'substance',
+             f->>'location', f->>'voltage', coalesce(f->'tags', '{}'::jsonb),
+             ST_Force2D(ST_GeomFromGeoJSON(f->'g'))
+      FROM jsonb_array_elements(${batch}::text::jsonb) AS f
+    `;
+  }
+
+  // Substation outlines can be invalid polygons, like parcels; ST_MakeValid fixes them, and
+  // ST_CollectionExtract(..., 3) keeps the polygon parts. Lines can't be repaired that way: a
+  // line that isn't valid (fewer than two distinct points) is dropped below instead.
+  const repaired = await tx`
+    UPDATE utilities_stage SET geom = ST_CollectionExtract(ST_MakeValid(geom), 3)
+    WHERE NOT ST_IsValid(geom) AND ST_Dimension(geom) = 2
+  `;
+  const invalid = await tx`DELETE FROM utilities_stage WHERE NOT ST_IsValid(geom)`;
+  const empty = await tx`DELETE FROM utilities_stage WHERE ST_IsEmpty(geom)`;
+
+  // One row per OSM object. osmtogeojson already returns each object once, so this should
+  // insert everything; if it ever doesn't, the difference shows up as "duplicates".
+  const inserted = await tx`
+    INSERT INTO utilities (osm_id, kind, name, operator, substance, location, voltage, tags, geom)
+    SELECT DISTINCT ON (osm_id) osm_id, kind, name, operator, substance, location, voltage, tags, geom
+    FROM utilities_stage
+    ORDER BY osm_id
+  `;
+  const [{ staged }] = await tx`SELECT count(*)::int AS staged FROM utilities_stage`;
+
+  return {
+    repaired: repaired.count,
+    skippedInvalid: invalid.count,
+    skippedEmpty: empty.count,
+    duplicates: staged - inserted.count,
+    inserted: inserted.count,
+  };
+}
+
 async function main(): Promise<void> {
   const refresh = process.argv.includes('--refresh');
 
@@ -164,28 +216,42 @@ async function main(): Promise<void> {
   await download(PARCELS_URL, PARCELS_ZIP, refresh);
   if (refresh || !(await Bun.file(PARCELS_FILE).exists())) await unzip(PARCELS_ZIP, DATA_DIR);
 
+  const utilities = await fetchUtilities(refresh);
+
   const streets = await readFeatures(STREETS_FILE);
   const parcels = await readFeatures(PARCELS_FILE);
-  console.log(`Read ${streets.length} street segments and ${parcels.length} parcel features.`);
+  console.log(
+    `Read ${streets.length} street segments, ${parcels.length} parcel features and ${utilities.length} utilities.`,
+  );
 
   const started = performance.now();
-  const parcelStats = await sql.begin(async (tx) => {
-    await tx`TRUNCATE street_segments, parcels`;
+  const [parcelStats, utilityStats] = await sql.begin(async (tx) => {
+    await tx`TRUNCATE street_segments, parcels, utilities`;
     await loadStreets(tx, streets);
-    return loadParcels(tx, parcels);
+    return [await loadParcels(tx, parcels), await loadUtilities(tx, utilities)];
   });
   const seconds = ((performance.now() - started) / 1000).toFixed(1);
 
   // Refresh planner statistics so EXPLAIN reflects the real row counts.
   await sql`ANALYZE street_segments`;
   await sql`ANALYZE parcels`;
+  await sql`ANALYZE utilities`;
 
   const [counts] = await sql`
     SELECT (SELECT count(*) FROM street_segments)::int AS street_segments,
-           (SELECT count(*) FROM parcels)::int         AS parcels
+           (SELECT count(*) FROM parcels)::int         AS parcels,
+           (SELECT count(*) FROM utilities)::int       AS utilities
   `;
   console.log(`Loaded in ${seconds}s:`, counts);
   console.log('Parcel cleanup:', parcelStats);
+  console.log('Utility cleanup:', utilityStats);
+  const byKind = await sql`
+    SELECT kind, count(*)::int AS n,
+           string_agg(DISTINCT GeometryType(geom), ', ') AS geometry
+    FROM utilities GROUP BY kind ORDER BY n DESC
+  `;
+  console.log('Utilities by kind:');
+  for (const { kind, n, geometry } of byKind) console.log(`  ${kind.padEnd(17)} ${String(n).padStart(4)}  ${geometry}`);
 }
 
 try {
