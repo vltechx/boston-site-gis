@@ -74,6 +74,7 @@ boston-site-gis/
 │   ├── tsconfig.json
 │   └── package.json         scripts
 ├── docs/images/             README screenshot and demo GIF
+├── LICENSE                  MIT
 └── README.md
 ```
 
@@ -361,7 +362,7 @@ by name.
 
 ## Ports
 
-This project runs alongside [jobsite-twin](../jobsite-twin), so it avoids that project's ports:
+This project runs alongside [jobsite-twin](https://github.com/vltechx/jobsite-twin), so it avoids that project's ports:
 
 | Service    | boston-site-gis | jobsite-twin |
 | ---------- | --------------- | ------------ |
