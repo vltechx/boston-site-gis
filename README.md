@@ -3,8 +3,10 @@
 A portfolio project for practicing spatial data work end to end: **PostgreSQL + PostGIS** for
 storage and spatial queries, **GeoJSON** as the interchange format, a **TypeScript REST API on
 Bun**, a **React + Tailwind + Mapbox GL** front end, and an **MCP server** so an AI assistant can
-ask the same questions in plain English. It loads Boston's open street-centerline and parcel data
-and answers questions like *"which parcels are within 50 m of this street?"*
+ask the same questions in plain English. It loads Boston's open street-centerline and parcel data,
+plus power lines, cables, pipelines and substations from OpenStreetMap, and answers questions like
+*"which parcels are within 50 m of this street?"* and *"which mapped utilities run under or cross
+it?"*
 
 ![Boston Site GIS: Boylston St through Back Bay drawn as a blue line, with the parcels within 50 m of it shaded orange, darker the nearer they are to the street. The side panel shows the street, the distance slider at 50 m, the parcel count and a color legend; one parcel is outlined and its card shows its ID, distance to the street, LOC ID, type and area](docs/images/hero.png)
 
@@ -25,7 +27,7 @@ and ffmpeg). It waits for the map's tiles and parcels to finish drawing before e
 - **Database:** PostgreSQL 17 + PostGIS 3.5 in Docker Compose; plain-SQL migrations with a small runner; GiST and geography expression indexes
 - **Backend:** Bun, a `Bun.serve` REST API, `Bun.SQL` with parameterized queries, GeoJSON built in PostGIS
 - **Frontend:** React 19 + Vite, Tailwind CSS v4, Mapbox GL JS
-- **Data:** Boston open data (streets and parcels from data.boston.gov)
+- **Data:** Boston open data (streets and parcels from data.boston.gov); utilities from OpenStreetMap through the Overpass API, converted with osmtogeojson
 - **AI integration:** MCP server on the official TypeScript MCP SDK (stdio), with zod-typed, read-only tools
 - **Testing tools:** `bun test` (API integration tests, MCP server tests), `tsc`, Playwright (demo images)
 
@@ -39,11 +41,8 @@ and ffmpeg). It waits for the map's tiles and parcels to finish drawing before e
 6. ✅ `EXPLAIN ANALYZE` and query tuning
 7. ✅ MCP server, so an AI assistant can ask map questions in plain English, such as *"which
    parcels are within 100 m of Boylston St?"*, answered through the API
-
-### Next steps
-
-8. ⬜ Utilities layer from OpenStreetMap (such as power lines and pipelines), with a conflict
-   check that flags utilities near a street
+8. ✅ Utilities layer from OpenStreetMap (power lines, cables, pipelines, substations), with a
+   conflict check that flags utilities running along or crossing a street
 
 ## Layout
 
@@ -53,16 +52,18 @@ boston-site-gis/
 │   ├── docker-compose.yaml  PostGIS 17-3.5 container
 │   ├── .env.example         template for server/.env (committed)
 │   ├── .env                 real credentials (git-ignored)
-│   ├── data/                downloaded GeoJSON (git-ignored; fetched by the seed)
+│   ├── data/                downloaded GeoJSON and OpenStreetMap data (git-ignored; fetched by the seed)
 │   ├── migrations/          SQL migrations, applied in filename order
 │   ├── src/
 │   │   ├── db.ts            shared Postgres client (Bun.SQL)
 │   │   ├── app.ts           REST API: routes, validation and queries
 │   │   ├── app.test.ts      API integration tests (bun test)
 │   │   ├── server.ts        starts the API
+│   │   ├── osm/utilities.ts the Overpass query and the OSM-to-utility conversion
 │   │   └── scripts/
 │   │       ├── migrate.ts   migration runner
-│   │       └── seed.ts      downloads and loads Boston open data
+│   │       ├── fetch-utilities.ts  fetches Boston's utilities from OpenStreetMap
+│   │       └── seed.ts      downloads and loads Boston open data and the utilities
 │   ├── tsconfig.json
 │   └── package.json         scripts
 ├── web/                     React front end (Vite)
@@ -74,18 +75,18 @@ boston-site-gis/
 │   ├── index.html
 │   ├── src/
 │   │   ├── main.tsx         mounts <App /> in StrictMode
-│   │   ├── App.tsx          page layout and app state (selected street, distance, parcel)
+│   │   ├── App.tsx          page layout and app state (selected street, distances, utilities, selection)
 │   │   ├── api/             fetch wrapper and the API's response types
 │   │   ├── hooks/           data hooks: debounce, street search, generic GET query, …
-│   │   ├── components/      panels: search box, street card, distance slider, parcel details
-│   │   ├── map/             MapContext and the Mapbox layer components (street, parcels)
+│   │   ├── components/      panels: search box, street card, distance slider, utilities, details cards
+│   │   ├── map/             MapContext, the Mapbox layer components (street, parcels, utilities), map clicks
 │   │   └── format.ts        length, area and distance formatting
 │   ├── tsconfig.json
 │   └── package.json         scripts
 ├── mcp/                     MCP server for AI assistants (stdio)
 │   ├── src/
 │   │   ├── index.ts         starts the server on stdio
-│   │   ├── server.ts        the three tools, their schemas and descriptions
+│   │   ├── server.ts        the four tools, their schemas and descriptions
 │   │   ├── api.ts           client for the REST API
 │   │   └── server.test.ts   tests through an MCP client (fake API, real API, stdio)
 │   ├── tsconfig.json
@@ -111,7 +112,7 @@ cd server
 cp .env.example .env   # then replace both "change-me" values with the same password
 bun run db:up          # starts PostGIS and waits until it is healthy
 bun run migrate        # creates the tables and indexes
-bun run seed           # downloads Boston open data (~50 MB) and loads it
+bun run seed           # downloads Boston open data (~50 MB) and OpenStreetMap utilities, and loads them
 bun run dev            # starts the API on http://127.0.0.1:4001
 bun run db:psql        # opens psql in the boston_site_gis database
 ```
@@ -143,8 +144,9 @@ In `server/`:
 | `bun run db:down` | Stop and remove the container (data stays in the `pgdata` volume)    |
 | `bun run db:psql` | Open `psql` in the container; extra args pass through, e.g. `-c "select 1"` |
 | `bun run migrate` | Apply pending `migrations/*.sql` files, each in its own transaction   |
-| `bun run seed`    | Download the GeoJSON into `data/` (cached) and replace both tables' contents |
-| `bun run seed --refresh` | Same, but download the files again first                      |
+| `bun run seed`    | Download the GeoJSON and OpenStreetMap data into `data/` (cached) and replace all three tables' contents |
+| `bun run seed --refresh` | Same, but download everything again first (one Overpass request included) |
+| `bun run fetch:utilities` | Fetch Boston's utilities from OpenStreetMap only (cached; `--refresh` asks Overpass again) and print the coverage |
 | `bun run dev`     | Start the API and restart it when files change                       |
 | `bun run start`   | Start the API without watching files                                 |
 | `bun test`        | Run the API integration tests (needs the database running and seeded) |
@@ -174,7 +176,7 @@ Bun loads `server/.env` automatically, so scripts need no `--env-file` flag.
 
 ## Data model
 
-Both tables store geometry in WGS84 longitude/latitude (**SRID 4326**), the coordinate system
+All tables store geometry in WGS84 longitude/latitude (**SRID 4326**), the coordinate system
 GeoJSON uses, so data goes in with `ST_GeomFromGeoJSON` and comes out with `ST_AsGeoJSON` without
 reprojecting. The column types (`geometry(MultiPolygon, 4326)` etc.) reject any other geometry type
 or SRID.
@@ -183,13 +185,15 @@ or SRID.
 | ----------------- | -------------- | ------------------------------------- | ----------------------------- |
 | `street_segments` | 19,400         | Boston Street Segments (SAM System)   | `segment_id`; `street_id` groups the segments of one street |
 | `parcels`         | 98,500         | Parcels (2025)                        | `parcel_id` (the city's PID)  |
+| `utilities`       | 257            | OpenStreetMap (not data.boston.gov), see [Utilities from OpenStreetMap](#utilities-from-openstreetmap) | `osm_id`, e.g. `way/671168972` |
 
 Indexes and the queries they serve:
 
 | Index                                        | Type   | Serves                                              |
 | -------------------------------------------- | ------ | --------------------------------------------------- |
 | `street_segments_geom_gist`, `parcels_geom_gist` | GiST | Spatial filters (`ST_DWithin`, `ST_Intersects`, bounding-box `&&`) |
-| `street_segments_geog_gist`, `parcels_geog_gist` | GiST on `(geom::geography)` | Distances in meters: `ST_DWithin(a.geom::geography, b.geom::geography, m)` |
+| `street_segments_geog_gist`, `parcels_geog_gist`, `utilities_geog_gist` | GiST on `(geom::geography)` | Distances in meters: `ST_DWithin(a.geom::geography, b.geom::geography, m)` |
+| `utilities_geom_gist`                        | GiST   | Spatial filters on utilities                         |
 | `street_segments_street_id_idx`              | B-tree | Fetching all segments of the picked street          |
 | `street_segments_name_prefix_idx`            | B-tree (`text_pattern_ops`) | Street search: `lower(full_name) LIKE 'wash%'` |
 | primary keys                                 | B-tree | Lookups by `segment_id` / `parcel_id`               |
@@ -221,6 +225,55 @@ Result: 19,441 street segments (5,069 named streets) and 98,508 parcels. One nam
 several streets: there are five separate `Washington St`s, so the app identifies streets by
 `street_id`, not by name.
 
+## Utilities from OpenStreetMap
+
+The `utilities` table holds Boston's power lines, minor power lines, power cables, pipelines and
+substations as mapped in [OpenStreetMap](https://www.openstreetmap.org) (OSM). The data is
+© OpenStreetMap contributors, available under the
+[Open Database License (ODbL)](https://www.openstreetmap.org/copyright). The map credits it
+whenever the utilities layer is on.
+
+**Fetching.** `bun run fetch:utilities` (also run by the seed) sends one query to the
+[Overpass API](https://overpass-api.de) for utilities inside the City of Boston's boundary,
+found by its Wikidata ID (Q100), not its name, since many places are called Boston. It saves the
+raw result in `server/data/` and reuses it unless you pass `--refresh`. Overpass is a free,
+shared service, so the script never retries on its own and reports timeouts, rate limits (HTTP
+429) and overloads (HTTP 504) with what to do. [osmtogeojson](https://github.com/tyrasd/osmtogeojson)
+turns the result into GeoJSON. Tags OSM leaves out stay empty: nothing is inferred.
+
+**Coverage.** What OSM has for Boston (December 2026 download):
+
+| Kind | Count | Length | Notes |
+| ---- | ----- | ------ | ----- |
+| Power lines (overhead by OSM's definition) | 123 | 27.3 km | operator and voltage on all; Eversource except one (MassDOT) |
+| Minor power lines | 4 | 0.6 km | |
+| Power cables | 82 | 132.5 km | 79 underground, 3 underwater; Eversource transmission cables |
+| Pipelines | **2** | 6.0 km | the MWRA's Sudbury Aqueduct (water), and one 30 m pipe with no substance tag |
+| Substations | 46 | – | all mapped as areas |
+
+The electrical transmission network is mapped well. **Gas, water and sewer distribution networks
+are almost absent**: two pipelines for a whole city. So an empty result means "nothing mapped",
+not "nothing there", and the app, the API tests and the MCP tool all say so. 436 of Boston's
+5,069 named streets have a mapped utility within 10 m; 261 are touched or crossed by one. Lines
+that cross the city boundary are kept whole, so some data reaches beyond Boston.
+
+**How a utility relates to a street.** `/api/streets/{streetId}/utilities` classifies each
+utility it finds:
+
+- **`runs_along`**: a continuous stretch of more than 30 m lies within 5 m of the street's
+  centerline, like a cable under the roadway;
+- **`crosses`**: otherwise touches or crosses the centerline;
+- **`nearby`**: neither.
+
+The street's segments are merged into one line in Massachusetts State Plane (EPSG:26986, meters)
+and widened into a 5 m band on each side (`ST_Buffer`). For each nearby line, `ST_Intersection`
+with the band, `ST_LineMerge` and `ST_Dump` give its separate stretches inside the band, and the
+longest one counts (`alongStreetM`). The longest stretch, not the total: a cable crossing Beacon
+St twice has two 16 m stretches, and is a crossing, not a run along the street. A crossing at a
+shallow angle also spends a while in the band (10 m ÷ sin(angle)): the Sudbury Aqueduct crosses
+Beacon St at about 16°, so 37 m of it lies under the roadway and it counts as running along.
+Substations are areas, so they can only cross or be nearby.
+
 ## API
 
 `bun run dev` starts the API on <http://127.0.0.1:4001> and restarts it when files change.
@@ -233,6 +286,7 @@ Like the database, it listens on localhost only. All endpoints are `GET`.
 | `/api/streets/{streetId}` | The street's segments: a GeoJSON FeatureCollection of MultiLineStrings, with a `bbox` for fitting the map to the street |
 | `/api/streets/{streetId}/parcels?distance=50` | Parcels within `distance` meters (default 50, at most 200) of any segment of the street, nearest first: a FeatureCollection of MultiPolygons with properties `parcelId`, `locId` and `distanceM` |
 | `/api/parcels/{parcelId}` | One parcel (10-digit PID) as a Feature, with `areaM2` |
+| `/api/streets/{streetId}/utilities?distance=10` | OpenStreetMap utilities within `distance` meters (default 10, at most 100) of the street, nearest first: a FeatureCollection with properties `osmId`, `kind`, `name`, `operator`, `substance`, `location`, `voltage`, all OSM `tags`, `distanceM`, `relation` (`runs_along`, `crosses` or `nearby`) and `alongStreetM`. An empty collection when nothing is mapped nearby |
 
 Errors are JSON `{"error": "..."}`: 400 for invalid input, 404 for an unknown street, parcel or
 path, and 500 for anything else (details are logged on the server, not sent to the client).
@@ -278,6 +332,14 @@ A full-screen Mapbox GL map of Boston with a floating panel:
    with a count and a legend. The request waits until the slider has rested for 300 ms.
 4. **Click** a parcel for its details: distance and LOC ID from the map data at once, type and
    area from `/api/parcels/{parcelId}`.
+5. **Switch on Utilities** to check what OpenStreetMap maps near the street (within 5–100 m):
+   lines styled by kind (dashed for buried cables and pipelines), substations as areas, a yellow
+   halo under utilities that run along the street and a red one under those that cross it, and a
+   count such as *"4 utilities within 10 m: 1 runs along the street, 3 cross it"*. Click a
+   utility for its kind, relation, operator, voltage, every OSM tag and a link to it on
+   openstreetmap.org. Where nothing is mapped, the panel says *"No mapped utilities within 10 m
+   of this street. OpenStreetMap coverage of buried utilities is limited."* Nothing is fetched
+   while the layer is off.
 
 Every request shows a loading state that keeps the previous result on screen, and an error
 message if it fails (for example when the API isn't running).
@@ -294,6 +356,10 @@ How it's built:
 - **Data fetching** goes through one small hook, `useApiQuery(path)`. It re-fetches when the URL
   changes, cancels the previous request with an `AbortController`, and returns a typed
   idle/loading/success/error state. The street and parcel hooks are thin wrappers over it.
+- **One owner for map clicks.** Parcels and utilities overlap, so a single `MapClicks` component
+  decides what a click picked: utilities first (with a few pixels of tolerance, as lines are
+  thin), then parcels. The app keeps one selection, and derives the selected item from the
+  current data, so it disappears by itself when it goes out of range.
 - **Map layers are React components that render nothing.** `MapView` shares the map through
   `MapContext`. `StreetLayer` and `ParcelLayer` add their Mapbox sources and layers when they
   mount, update them when their props change, and remove them when they unmount. Overlays sit
@@ -318,6 +384,7 @@ own.
 | `search_streets` | `name` (start of a street name), `limit` | Matching streets: `streetId`, neighborhoods, length, segment count |
 | `parcels_near_street` | `streetId`, `distanceM` (up to 200), `listLimit` | Parcel count, counts within 5, 10, 25, 50 … m, and the nearest parcels |
 | `get_parcel` | `parcelId` (10 digits) | LOC ID, type, area in m², center point and an OpenStreetMap link |
+| `utilities_near_street` | `streetId`, `distanceM` (up to 100, default 10), `listLimit` | Counts by relation (`runs_along`, `crosses`, `nearby`) and by kind (zeros included), the nearest utilities with their relation, a coverage note and the OSM attribution |
 
 A question usually takes two or three calls. Asked *"How many land parcels are within 30 m of
 Boylston St in Back Bay, and what is the area of the nearest one?"*, Claude Code called
@@ -325,6 +392,13 @@ Boylston St in Back Bay, and what is the area of the nearest one?"*, Claude Code
 called `parcels_near_street` (179 parcels within 30 m) and then `get_parcel` on the nearest ones.
 It also pointed out that the city's data labels the whole 4.4 km street "Boston", so the count
 can't be narrowed to Back Bay alone.
+
+Asked *"Are there any utilities running under or crossing Beacon St in Brighton, within 10 m?
+Are there gas pipes?"*, it called `search_streets` and `utilities_near_street`, and listed three
+Eversource underground transmission cables that cross the street and the Sudbury Aqueduct, which
+runs along it for about 37 m. On gas pipes it answered "none are mapped. That doesn't mean there
+aren't any", since every utilities answer carries the coverage note, and it credited
+OpenStreetMap contributors.
 
 How it's built:
 
@@ -505,6 +579,17 @@ Nested Loop (actual time=45.992..296.739 rows=37 loops=1)
   ->  CTE Scan on segs s (actual rows=58 loops=257)
 Execution Time: 310.591 ms
 ```
+
+## Data sources and licenses
+
+- **Streets and parcels:** published by the City of Boston on [data.boston.gov](https://data.boston.gov)
+  (Boston Street Segments (SAM System) and Parcels (2025)); see each dataset's page for its terms.
+- **Utilities:** © OpenStreetMap contributors, under the
+  [Open Database License](https://www.openstreetmap.org/copyright). The map shows this credit
+  while the utilities layer is on; the MCP tool includes it in every utilities answer.
+- **Basemap:** © Mapbox © OpenStreetMap, shown in the map's attribution.
+
+The [MIT license](LICENSE) covers this project's code, not the data.
 
 ## Ports
 
