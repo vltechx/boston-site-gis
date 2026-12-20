@@ -8,18 +8,21 @@ plus power lines, cables, pipelines and substations from OpenStreetMap, and answ
 *"which parcels are within 50 m of this street?"* and *"which mapped utilities run under or cross
 it?"*
 
-![Boston Site GIS: Boylston St through Back Bay drawn as a blue line, with the parcels within 50 m of it shaded orange, darker the nearer they are to the street. The side panel shows the street, the distance slider at 50 m, the parcel count and a color legend; one parcel is outlined and its card shows its ID, distance to the street, LOC ID, type and area](docs/images/hero.png)
+![Boston Site GIS: Boylston St around Massachusetts Ave, drawn as a blue line, with the 28 parcels within 10 m of it shaded orange and the OpenStreetMap utilities within 100 m on top. A dashed pink 115 kV underground power cable runs along the street with a yellow "runs along" halo and is selected (outlined in dark); the MBTA's small substation and the larger Scotia Street substation are violet areas nearby. The side panel shows parcels at 10 m, Utilities on at 100 m with "9 utilities within 100 m: 4 run along the street" and a legend; the cable's card shows "Runs along the street (1578 m within 5 m of the centerline)", Eversource, 115 kV, underground. The map corner credits "Utilities © OpenStreetMap contributors (ODbL)"](docs/images/hero.png)
 
 ## See it
 
 Search for a street and pick it: the map flies to it and shades the parcels within the chosen
-distance. Widen the distance and the count updates; click a parcel for its details:
+distance. Switch on Utilities to check what OpenStreetMap maps near the street: power lines,
+underground cables, pipelines and substations, with the ones that run along or cross the street
+highlighted. Click a parcel or a utility for its details:
 
-![Demo: typing "boyl" lists matching streets with their neighborhoods; picking Boylston St in Boston flies the map to it and shades the parcels within 50 m; dragging the distance slider to 150 m loads more parcels and the count goes up; clicking a parcel outlines it and opens a card with its details](docs/images/demo.gif)
+![Demo: typing "boyl" lists matching streets with their neighborhoods; picking Boylston St in Boston flies the map to it and shades the 28 parcels within 10 m; dragging the parcel slider to 50 m raises the count to 229. Utilities are switched on and the distance stepped from 10 to 100 m: underground cables appear along the street with a yellow "runs along" halo, the count goes from 7 to 9 utilities with "4 run along the street", and substations appear. The map zooms in around Massachusetts Ave; clicking the 115 kV underground cable opens its card (runs along the street for 1578 m, Eversource, 115 kV, underground), then clicking the MBTA substation opens its card (near the street, 29.7 m away). Utilities are switched off again and the layer and its OpenStreetMap credit disappear](docs/images/demo.gif)
 
 Both images are made by a Playwright script, [web/e2e/screenshots.docs.ts](web/e2e/screenshots.docs.ts).
-With the database, API and Vite running: `cd web && bun run screenshots` (needs Google Chrome
-and ffmpeg). It waits for the map's tiles and parcels to finish drawing before each capture.
+With the database (seeded, utilities included), API and Vite running: `cd web && bun run screenshots`
+(needs Google Chrome and ffmpeg). It waits for the map's tiles, parcels and utilities to finish
+drawing before each capture.
 
 ## Tech stack
 
