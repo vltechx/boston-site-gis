@@ -7,7 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { ApiError, createApi, DEFAULT_API_URL, type GisApi, type NearbyParcel, type NearbyUtility } from './api.ts';
-import { createServer, OSM_ATTRIBUTION, UTILITY_COVERAGE_NOTE } from './server.ts';
+import { createServer, OSM_ATTRIBUTION, toKv, UTILITY_COVERAGE_NOTE } from './server.ts';
 
 const square = (lng: number, lat: number) => ({
   type: 'MultiPolygon' as const,
@@ -129,8 +129,23 @@ describe('with a fake API', () => {
       ['way/2', 'crosses'],
       ['way/3', 'nearby'],
     ]);
-    expect(out.nearest[0]).toMatchObject({ osmUrl: 'https://www.openstreetmap.org/way/1', alongStreetM: 240 });
+    expect(out.nearest[0]).toMatchObject({
+      osmUrl: 'https://www.openstreetmap.org/way/1',
+      alongStreetM: 240,
+      voltage: '115000',
+      voltageKv: [115],
+    });
     expect(out.nearest[0]).not.toHaveProperty('tags'); // kept short: the useful columns only
+  });
+
+  test.each([
+    ['345000;115000', [345, 115]],
+    ['115000', [115]],
+    ['13800', [13.8]],
+    ['medium;115000', [115]], // not a number: only in the raw tag
+    [null, null],
+  ])('voltage %p is %p kV', (voltage, kv) => {
+    expect(toKv(voltage)).toEqual(kv);
   });
 
   test('utilities_near_street defaults to 10 m', async () => {
@@ -246,12 +261,14 @@ describe.skipIf(!apiUp)('against the real API', () => {
       utilityCount: number;
       byRelation: Record<string, number>;
       byKind: Record<string, number>;
-      nearest: { osmId: string; relation: string; alongStreetM: number }[];
+      nearest: { osmId: string; relation: string; alongStreetM: number; voltage: string | null; voltageKv: number[] | null }[];
     };
     // From the OpenStreetMap data the seed loaded; see the API tests for the same street.
     expect(out.byRelation).toEqual({ runs_along: 1, crosses: 3, nearby: 0 });
     expect(out.byKind.pipeline).toBe(1);
     expect(out.nearest.find((u) => u.osmId === 'way/671168972')).toMatchObject({ relation: 'runs_along', alongStreetM: 37 });
+    // A 345 kV cable: kilovolts from OSM's volts.
+    expect(out.nearest.find((u) => u.osmId === 'way/382250170')).toMatchObject({ voltage: '345000', voltageKv: [345] });
     await client.close();
   });
 

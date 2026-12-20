@@ -161,7 +161,11 @@ export function createServer(api: GisApi): McpServer {
     kind: z.enum(UTILITY_KINDS),
     name: z.string().nullable(),
     operator: z.string().nullable(),
-    voltage: z.string().nullable().describe('Volts as tagged; several circuits are separated by ";"'),
+    voltage: z.string().nullable().describe('Volts as tagged in OSM; several circuits are separated by ";"'),
+    voltageKv: z
+      .array(z.number())
+      .nullable()
+      .describe('The same voltage in kilovolts, one number per circuit, e.g. [345, 115]; null when not tagged'),
     location: z.string().nullable().describe('underground, underwater, overhead, ... when tagged'),
     substance: z.string().nullable().describe('Pipelines: gas, water, sewage, ... when tagged'),
     relation: z.enum(UTILITY_RELATIONS),
@@ -225,6 +229,7 @@ export function createServer(api: GisApi): McpServer {
             name: u.name,
             operator: u.operator,
             voltage: u.voltage,
+            voltageKv: toKv(u.voltage),
             location: u.location,
             substance: u.substance,
             relation: u.relation,
@@ -255,6 +260,17 @@ async function run(body: () => Promise<Record<string, unknown>>): Promise<CallTo
     if (!(err instanceof ApiError)) throw err; // the SDK reports anything else as a tool error too
     return { isError: true, content: [{ type: 'text', text: err.message }] };
   }
+}
+
+/** OSM voltage tags in volts, "345000;115000", as kilovolts per circuit: [345, 115]. Parts that
+ *  aren't plain numbers are left out here (the raw tag keeps them); null when untagged. */
+export function toKv(voltage: string | null): number[] | null {
+  if (voltage === null) return null;
+  return voltage
+    .split(';')
+    .map((part) => part.trim())
+    .filter((part) => /^\d+(\.\d+)?$/.test(part))
+    .map((volts) => Number(volts) / 1000);
 }
 
 /** The middle of the parcel's bounding box, to 6 decimals (about 0.1 m). */

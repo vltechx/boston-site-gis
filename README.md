@@ -387,7 +387,7 @@ own.
 | `search_streets` | `name` (start of a street name), `limit` | Matching streets: `streetId`, neighborhoods, length, segment count |
 | `parcels_near_street` | `streetId`, `distanceM` (up to 200), `listLimit` | Parcel count, counts within 5, 10, 25, 50 … m, and the nearest parcels |
 | `get_parcel` | `parcelId` (10 digits) | LOC ID, type, area in m², center point and an OpenStreetMap link |
-| `utilities_near_street` | `streetId`, `distanceM` (up to 100, default 10), `listLimit` | Counts by relation (`runs_along`, `crosses`, `nearby`) and by kind (zeros included), the nearest utilities with their relation, a coverage note and the OSM attribution |
+| `utilities_near_street` | `streetId`, `distanceM` (up to 100, default 10), `listLimit` | Counts by relation (`runs_along`, `crosses`, `nearby`) and by kind (zeros included), the nearest utilities with their relation, voltage (as tagged and in kV) and an OpenStreetMap link, a coverage note and the OSM attribution |
 
 A question usually takes two or three calls. Asked *"How many land parcels are within 30 m of
 Boylston St in Back Bay, and what is the area of the nearest one?"*, Claude Code called
@@ -396,12 +396,29 @@ called `parcels_near_street` (179 parcels within 30 m) and then `get_parcel` on 
 It also pointed out that the city's data labels the whole 4.4 km street "Boston", so the count
 can't be narrowed to Back Bay alone.
 
-Asked *"Are there any utilities running under or crossing Beacon St in Brighton, within 10 m?
-Are there gas pipes?"*, it called `search_streets` and `utilities_near_street`, and listed three
-Eversource underground transmission cables that cross the street and the Sudbury Aqueduct, which
-runs along it for about 37 m. On gas pipes it answered "none are mapped. That doesn't mean there
-aren't any", since every utilities answer carries the coverage note, and it credited
-OpenStreetMap contributors.
+Asked *"If we dig on Boylston St in Boston, which utilities should we worry about?"*, Claude Code
+called `search_streets` ("Boylston St": one in Boston, one in Jamaica Plain), then
+`utilities_near_street` for both streets within 15 m. Shortened, it answered:
+
+> **Boylston St (Boston, 4.4 km):** 7 Eversource underground transmission cable runs. Four run
+> under the roadway itself; the longest, the Carver St – Scotia – Brighton 115 kV cable, follows
+> the street for about 1,580 m. A Mystic – Carver St – Kingston St section carries 345 kV and
+> 115 kV near the downtown end. The other three lie 0.5–2.1 m off the centerline, with only a few
+> meters near it. **Boylston St (Jamaica Plain):** nothing mapped within 15 m, which means
+> "nothing mapped", not "nothing there". OpenStreetMap barely covers gas, water, sewer, telecom
+> or steam, so a street like this will have more than is shown. Call Dig Safe (811) before
+> digging and get a City of Boston street opening permit.
+
+What came from where:
+
+- **From our data, through the tool:** the two streets, the 7 cables with their names, operator
+  and voltages, which run along the street and for how far, the distances from the centerline,
+  the empty Jamaica Plain result, and the caveat that gas, water and sewer lines are mostly
+  unmapped (every utilities answer carries it).
+- **From the model's general knowledge or its own inference:** where along the street the 345 kV
+  section lies (guessed from the cable's name), telecom and steam, the advice to coordinate with
+  the operator, Dig Safe (811) and the street opening permit, and remarks such as cables possibly
+  sharing a duct bank. None of that comes from this project's data.
 
 How it's built:
 
