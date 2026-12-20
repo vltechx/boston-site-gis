@@ -8,14 +8,19 @@ import { ParcelDetailsCard } from './components/ParcelDetailsCard.tsx';
 import { ParcelsPanel } from './components/ParcelsPanel.tsx';
 import { SelectedStreetCard } from './components/SelectedStreetCard.tsx';
 import { StreetSearch } from './components/StreetSearch.tsx';
+import { UtilitiesPanel } from './components/UtilitiesPanel.tsx';
+import { UtilityDetailsCard } from './components/UtilityDetailsCard.tsx';
 import { dataOf } from './hooks/useApiQuery.ts';
 import { useDebouncedValue } from './hooks/useDebouncedValue.ts';
 import { useParcel } from './hooks/useParcel.ts';
 import { PARCEL_DISTANCE, useParcelsNearStreet } from './hooks/useParcelsNearStreet.ts';
 import { useStreetGeometry } from './hooks/useStreetGeometry.ts';
+import { UTILITY_DISTANCE_INITIAL, useUtilitiesNearStreet } from './hooks/useUtilitiesNearStreet.ts';
 import { parcelRampMaxM } from './map/layerStyle.ts';
+import { MapClicks, type MapPick } from './map/MapClicks.tsx';
 import { ParcelLayer } from './map/ParcelLayer.tsx';
 import { StreetLayer } from './map/StreetLayer.tsx';
+import { UtilityLayer } from './map/UtilityLayer.tsx';
 
 // Code-split: MapView is the only module that loads mapbox-gl (about 1.6 MB minified), so
 // importing it dynamically moves Mapbox into its own chunk. The page, panel and search box
@@ -44,19 +49,29 @@ export function App() {
   const parcels = useParcelsNearStreet(selectedStreet?.streetId ?? null, debouncedDistanceM);
   const parcelsData = dataOf(parcels);
 
-  // Only the id is state. The parcel itself is derived from the current response, so a
-  // parcel that falls out of range (a smaller distance) disappears from the card and the
-  // map by itself: no effect has to notice and clear it.
-  const [selectedParcelId, setSelectedParcelId] = useState<string | null>(null);
+  // Utilities are fetched only while the layer is on: a null streetId keeps the query idle.
+  const [utilitiesOn, setUtilitiesOn] = useState(false);
+  const [utilityDistanceM, setUtilityDistanceM] = useState<number>(UTILITY_DISTANCE_INITIAL);
+  const utilities = useUtilitiesNearStreet(utilitiesOn ? (selectedStreet?.streetId ?? null) : null, utilityDistanceM);
+  const utilitiesData = dataOf(utilities);
+
+  // One selection for the whole map, a parcel or a utility, set by MapClicks. Only ids are
+  // state. The selected item itself is derived from the current response, so one that falls
+  // out of range (a smaller distance, the utilities layer switched off) disappears from the
+  // card and the map by itself: no effect has to notice and clear it.
+  const [selection, setSelection] = useState<MapPick | null>(null);
+  const selectedParcelId = selection?.kind === 'parcel' ? selection.parcelId : null;
+  const selectedOsmId = selection?.kind === 'utility' ? selection.osmId : null;
   const selectedParcel =
     parcelsData?.features.find((f) => f.properties.parcelId === selectedParcelId)?.properties ?? null;
+  const selectedUtility = utilitiesData?.features.find((f) => f.properties.osmId === selectedOsmId)?.properties ?? null;
   const parcelDetail = useParcel(selectedParcel?.parcelId ?? null);
 
-  // A new street (or none) means a new set of parcels: reset the selection here, in the
+  // A new street (or none) means new parcels and utilities: reset the selection here, in the
   // event handler that causes the change, rather than in a useEffect watching the street.
   function selectStreet(street: StreetSummary | null) {
     setSelectedStreet(street);
-    setSelectedParcelId(null);
+    setSelection(null);
   }
 
   return (
@@ -79,10 +94,13 @@ export function App() {
                     data={parcelsData}
                     rampMaxM={parcelRampMaxM(parcelsData)}
                     selectedParcelId={selectedParcel?.parcelId ?? null}
-                    onSelectParcel={setSelectedParcelId}
                   />
                 )}
                 {streetData && <StreetLayer data={streetData} />}
+                {utilitiesData && (
+                  <UtilityLayer data={utilitiesData} selectedOsmId={selectedUtility?.osmId ?? null} />
+                )}
+                <MapClicks onPick={setSelection} />
               </MapView>
             </Suspense>
           </MapErrorBoundary>
@@ -91,7 +109,8 @@ export function App() {
         )}
 
         {/* Floating panel over the map's top-left corner (Mapbox's zoom buttons are top-right). */}
-        <aside className="absolute top-3 left-3 z-10 flex w-80 max-w-[calc(100%-1.5rem)] flex-col gap-2">
+        {/* max-h + overflow: with every card open, the panel scrolls instead of running off-screen. */}
+        <aside className="absolute top-3 left-3 z-10 flex max-h-[calc(100%-1.5rem)] w-80 max-w-[calc(100%-1.5rem)] flex-col gap-2 overflow-y-auto">
           <StreetSearch
             selectedStreetId={selectedStreet?.streetId ?? null}
             onSelect={selectStreet}
@@ -112,15 +131,27 @@ export function App() {
                 error={parcels.status === 'error' ? parcels.message : null}
                 rampMaxM={parcelsData && parcelsData.features.length > 0 ? parcelRampMaxM(parcelsData) : null}
               />
+              <div className="mt-2 border-t border-slate-100 pt-2">
+                <UtilitiesPanel
+                  enabled={utilitiesOn}
+                  onEnabledChange={setUtilitiesOn}
+                  distanceM={utilityDistanceM}
+                  onDistanceChange={setUtilityDistanceM}
+                  utilities={utilitiesData?.features.map((f) => f.properties) ?? null}
+                  loading={utilities.status === 'loading'}
+                  error={utilities.status === 'error' ? utilities.message : null}
+                />
+              </div>
             </SelectedStreetCard>
           )}
           {selectedParcel && (
             <ParcelDetailsCard
               parcel={selectedParcel}
               detail={parcelDetail}
-              onClose={() => setSelectedParcelId(null)}
+              onClose={() => setSelection(null)}
             />
           )}
+          {selectedUtility && <UtilityDetailsCard utility={selectedUtility} onClose={() => setSelection(null)} />}
         </aside>
       </main>
     </div>

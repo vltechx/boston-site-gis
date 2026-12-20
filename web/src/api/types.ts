@@ -1,6 +1,6 @@
 // Response shapes of the Bun API (server/src/app.ts). Kept in sync by hand: the server and
 // web packages don't share code.
-import type { BBox, Feature, FeatureCollection, MultiLineString, MultiPolygon } from 'geojson';
+import type { BBox, Feature, FeatureCollection, Geometry, MultiLineString, MultiPolygon } from 'geojson';
 
 /** One street from GET /api/streets. Several streets can share a name ("Washington St"
  *  exists five times); streetId identifies one, neighborhoods tell them apart. */
@@ -39,3 +39,25 @@ export type ParcelDetail = Feature<
   MultiPolygon,
   { parcelId: string; locId: string | null; polyType: string | null; areaM2: number }
 >;
+
+/** Kinds of OpenStreetMap utility the API returns. power_line is overhead by OSM's definition;
+ *  buried or submarine power is mapped as power_cable. */
+export type UtilityKind = 'power_line' | 'minor_power_line' | 'power_cable' | 'pipeline' | 'substation';
+
+/** Properties of each utility in GET /api/streets/{streetId}/utilities?distance=. Tag-based
+ *  fields are null when OpenStreetMap doesn't say; nothing is filled in by guesswork. */
+export type UtilityProperties = {
+  osmId: string; // "way/123": also the path on openstreetmap.org
+  kind: UtilityKind;
+  name: string | null;
+  operator: string | null;
+  substance: string | null;
+  location: string | null;
+  voltage: string | null; // volts as tagged; may list several ("345000;115000")
+  tags: Record<string, string>;
+  distanceM: number; // to the street's centerline, 0.1 m precision
+  crossesStreet: boolean; // touches or crosses the centerline
+};
+
+/** GET /api/streets/{streetId}/utilities?distance=: utilities near the street, nearest first. */
+export type NearbyUtilitiesGeoJson = FeatureCollection<Geometry, UtilityProperties>;

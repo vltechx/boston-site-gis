@@ -29,3 +29,9 @@ export function isMapRemoved(map: MapboxMap): boolean {
 export function firstLabelLayerId(map: MapboxMap): string | undefined {
   return map.getStyle()?.layers.find((layer) => layer.type === 'symbol')?.id;
 }
+
+/** The id to insert a new layer before: the first of `candidates` already on the map, else the
+ *  first label layer. Lets each overlay keep its place in the stack whichever one mounts first. */
+export function insertBefore(map: MapboxMap, candidates: string[]): string | undefined {
+  return candidates.find((id) => map.getLayer(id)) ?? firstLabelLayerId(map);
+}

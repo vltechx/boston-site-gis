@@ -17,3 +17,16 @@ export function formatArea(squareMeters: number): string {
 export function formatDistance(meters: number): string {
   return meters === 0 ? '0 m (touches the street)' : `${meters.toFixed(1)} m`;
 }
+
+/** OSM voltage tags in volts, possibly several circuits: "345000;115000" -> "345 kV, 115 kV".
+ *  Anything that isn't a plain number is shown as tagged. */
+export function formatVoltage(tag: string): string {
+  return tag
+    .split(';')
+    .map((part) => {
+      const volts = Number(part.trim());
+      if (!part.trim() || !Number.isFinite(volts)) return part.trim();
+      return volts >= 1000 ? `${(volts / 1000).toLocaleString('en-US')} kV` : `${volts} V`;
+    })
+    .join(', ');
+}

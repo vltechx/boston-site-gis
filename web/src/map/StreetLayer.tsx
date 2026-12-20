@@ -4,7 +4,7 @@ import type { GeoJSONSource, PaddingOptions } from 'mapbox-gl';
 import { useEffect } from 'react';
 import type { StreetGeoJson } from '../api/types.ts';
 import { LAYER_IDS } from './layerStyle.ts';
-import { firstLabelLayerId, isMapRemoved, useMap } from './MapContext.ts';
+import { insertBefore, isMapRemoved, useMap } from './MapContext.ts';
 
 const SOURCE_ID = 'selected-street';
 const STREET_CASING_LAYER_ID = LAYER_IDS.streetCasing;
@@ -23,7 +23,8 @@ export function StreetLayer({ data }: StreetLayerProps) {
 
   // Effect 1, once per map (Angular: ngOnInit + ngOnDestroy): create the source and layers.
   useEffect(() => {
-    const beforeId = firstLabelLayerId(map); // keep the street under the basemap's labels
+    // Under the utilities if they are drawn, else under the basemap's labels.
+    const beforeId = insertBefore(map, [LAYER_IDS.utilityAreaFill]);
     map.addSource(SOURCE_ID, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer(
       {

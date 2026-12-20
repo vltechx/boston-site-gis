@@ -1,10 +1,11 @@
-// Draws the parcels near the selected street, colored by distance, and reports clicks.
-// Like StreetLayer it renders no DOM; each effect below owns one concern.
-import type { ExpressionSpecification, GeoJSONSource, MapMouseEvent } from 'mapbox-gl';
-import { useEffect, useEffectEvent } from 'react';
+// Draws the parcels near the selected street, colored by distance. Clicks are handled by
+// MapClicks, which decides between parcels and utilities. Like StreetLayer it renders no DOM;
+// each effect below owns one concern.
+import type { ExpressionSpecification, GeoJSONSource } from 'mapbox-gl';
+import { useEffect } from 'react';
 import type { NearbyParcelsGeoJson } from '../api/types.ts';
 import { LAYER_IDS, PARCEL_FAR_COLOR, PARCEL_NEAR_COLOR } from './layerStyle.ts';
-import { firstLabelLayerId, isMapRemoved, useMap } from './MapContext.ts';
+import { insertBefore, isMapRemoved, useMap } from './MapContext.ts';
 
 const SOURCE_ID = 'nearby-parcels';
 const NO_PARCEL = ''; // matches no parcelId: the highlight filter with nothing selected
@@ -14,18 +15,15 @@ type ParcelLayerProps = {
   /** Farthest distance on the color ramp, in meters (see parcelRampMaxM). */
   rampMaxM: number;
   selectedParcelId: string | null;
-  /** Called with the clicked parcel's id, or null for a click beside the parcels.
-   *  (Angular: @Output() parcelSelect = new EventEmitter<string | null>()) */
-  onSelectParcel: (parcelId: string | null) => void;
 };
 
-export function ParcelLayer({ data, rampMaxM, selectedParcelId, onSelectParcel }: ParcelLayerProps) {
+export function ParcelLayer({ data, rampMaxM, selectedParcelId }: ParcelLayerProps) {
   const map = useMap();
 
   // 1. Once per map: the source and three layers (fill, outline, selected outline).
   useEffect(() => {
-    // Below the street if it is drawn, else below the basemap's labels.
-    const beforeId = map.getLayer(LAYER_IDS.streetCasing) ? LAYER_IDS.streetCasing : firstLabelLayerId(map);
+    // Below the street and the utilities, whichever are drawn, else below the basemap's labels.
+    const beforeId = insertBefore(map, [LAYER_IDS.streetCasing, LAYER_IDS.utilityAreaFill]);
     map.addSource(SOURCE_ID, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     map.addLayer(
       {
@@ -77,33 +75,6 @@ export function ParcelLayer({ data, rampMaxM, selectedParcelId, onSelectParcel }
   useEffect(() => {
     map.setFilter(LAYER_IDS.parcelSelected, ['==', ['get', 'parcelId'], selectedParcelId ?? NO_PARCEL]);
   }, [map, selectedParcelId]);
-
-  // 4. Mouse events. The listeners are added once per map, yet must call the latest
-  //    onSelectParcel prop. useEffectEvent (React 19.2+) gives a function that always sees
-  //    the current props but is not a dependency, so the effect doesn't re-subscribe each
-  //    render. (Angular has no such problem: an @Output emitter is the same object forever.)
-  const handleClick = useEffectEvent((event: MapMouseEvent) => {
-    const [feature] = map.queryRenderedFeatures(event.point, { layers: [LAYER_IDS.parcelFill] });
-    const parcelId = feature?.properties?.['parcelId'];
-    onSelectParcel(typeof parcelId === 'string' ? parcelId : null);
-  });
-
-  useEffect(() => {
-    const onClick = (event: MapMouseEvent) => handleClick(event);
-    const showPointer = () => (map.getCanvas().style.cursor = 'pointer');
-    const resetCursor = () => (map.getCanvas().style.cursor = '');
-
-    map.on('click', onClick);
-    map.on('mouseenter', LAYER_IDS.parcelFill, showPointer);
-    map.on('mouseleave', LAYER_IDS.parcelFill, resetCursor);
-    return () => {
-      // off() needs the same function objects that on() got: why they are named consts.
-      map.off('click', onClick);
-      map.off('mouseenter', LAYER_IDS.parcelFill, showPointer);
-      map.off('mouseleave', LAYER_IDS.parcelFill, resetCursor);
-      if (!isMapRemoved(map)) resetCursor();
-    };
-  }, [map]); // handleClick is an Effect Event: deliberately not a dependency
 
   return null;
 }
