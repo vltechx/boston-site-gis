@@ -8,6 +8,9 @@ plus power lines, cables, pipelines and substations from OpenStreetMap, and answ
 *"which parcels are within 50 m of this street?"* and *"which mapped utilities run under or cross
 it?"*
 
+**Live demo: [bostongis.vipin.lambat.org](https://bostongis.vipin.lambat.org)**. The first request
+after a quiet spell takes a few seconds while the database and API wake up.
+
 ![Boston Site GIS: Boylston St around Massachusetts Ave, drawn as a blue line, with the 28 parcels within 10 m of it shaded orange and the OpenStreetMap utilities within 100 m on top. A dashed pink 115 kV underground power cable runs along the street with a yellow "runs along" halo and is selected (outlined in dark); the MBTA's small substation and the larger Scotia Street substation are violet areas nearby. The side panel shows parcels at 10 m, Utilities on at 100 m with "9 utilities within 100 m: 4 run along the street" and a legend; the cable's card shows "Runs along the street (1578 m within 5 m of the centerline)", Eversource, 115 kV, underground. The map corner credits "Utilities © OpenStreetMap contributors (ODbL)"](docs/images/hero.png)
 
 ## See it
@@ -47,7 +50,7 @@ drawing before each capture.
    parcels are within 100 m of Boylston St?"*, answered through the API
 8. ✅ Utilities layer from OpenStreetMap (power lines, cables, pipelines, substations), with a
    conflict check that flags utilities running along or crossing a street
-9. 🚧 Public deployment: Vercel, AWS Lambda and Neon, open to everyone and kept cheap by guards
+9. ✅ Public deployment: Vercel, AWS Lambda and Neon, open to everyone and kept cheap by guards
    ([DEPLOY.md](DEPLOY.md))
 
 ## Layout
