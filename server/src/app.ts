@@ -5,6 +5,7 @@
 // (ST_AsGeoJSON + json_build_object) and returned as-is, so large feature collections are
 // never parsed and re-serialized in JavaScript.
 import { sql } from './db.ts';
+import { createGuard, type Guard } from './guard.ts';
 
 /** Largest search radius, in meters. Around the longest street (Commonwealth Ave, 24 km),
  *  200 m already returns about 2,900 parcels. */
@@ -275,19 +276,37 @@ async function parcel(parcelId: string): Promise<string | null> {
 
 // ---------- server ----------
 
-export type ServerOptions = { port: number; hostname?: string };
+export type ServerOptions = {
+  port: number;
+  hostname?: string;
+  /** Off switch, CORS, rate limit and cache headers; from environment variables by default
+   *  (all off unless set, see guard.ts). */
+  guard?: Guard;
+  /** Answers MCP requests at /mcp when set (server.ts mounts the MCP server when MCP_HTTP=1). */
+  mcp?: (req: Request) => Promise<Response>;
+};
 
-export function createServer({ port, hostname = '127.0.0.1' }: ServerOptions) {
+/** What the route handlers use of Bun's server: the client's socket address. */
+type PeerInfo = { requestIP(req: Request): { address: string } | null };
+
+export function createServer({ port, hostname = '127.0.0.1', guard = createGuard(), mcp }: ServerOptions) {
+  /** Runs the guard before a route (it may answer instead) and adds its headers after. */
+  const guarded =
+    <R extends Request>(fn: (req: R) => Promise<Response> | Response) =>
+    async (req: R, peer: PeerInfo): Promise<Response> =>
+      guard.block(req, peer.requestIP(req)?.address) ?? guard.finish(req, await fn(req));
+
+
   return Bun.serve({
     port,
     hostname,
     routes: {
       '/api/health': {
-        GET: (req) => handle(req, async () => json(req, await health())),
+        GET: guarded((req) => handle(req, async () => json(req, await health()))),
       },
 
       '/api/streets': {
-        GET: (req) =>
+        GET: guarded((req) =>
           handle(req, async () => {
             const params = new URL(req.url).searchParams;
             const q = (params.get('q') ?? '').trim();
@@ -298,20 +317,22 @@ export function createServer({ port, hostname = '127.0.0.1' }: ServerOptions) {
             const limit = limitRaw === null ? DEFAULT_SEARCH_LIMIT : parseInteger(limitRaw, 'limit', 1, MAX_SEARCH_LIMIT);
             return json(req, await searchStreets(q, limit));
           }),
+        ),
       },
 
       '/api/streets/:streetId': {
-        GET: (req) =>
+        GET: guarded((req) =>
           handle(req, async () => {
             const streetId = parseInteger(req.params.streetId, 'streetId', 1, 2_147_483_647);
             const body = await streetSegments(streetId);
             if (body === null) throw new HttpError(404, `No street with streetId ${streetId}`);
             return geojson(req, body);
           }),
+        ),
       },
 
       '/api/streets/:streetId/parcels': {
-        GET: (req) =>
+        GET: guarded((req) =>
           handle(req, async () => {
             const streetId = parseInteger(req.params.streetId, 'streetId', 1, 2_147_483_647);
             const distanceM = parseDistance(new URL(req.url).searchParams.get('distance'));
@@ -319,10 +340,11 @@ export function createServer({ port, hostname = '127.0.0.1' }: ServerOptions) {
             if (body === null) throw new HttpError(404, `No street with streetId ${streetId}`);
             return geojson(req, body);
           }),
+        ),
       },
 
       '/api/streets/:streetId/utilities': {
-        GET: (req) =>
+        GET: guarded((req) =>
           handle(req, async () => {
             const streetId = parseInteger(req.params.streetId, 'streetId', 1, 2_147_483_647);
             const distanceM = parseDistance(
@@ -334,10 +356,11 @@ export function createServer({ port, hostname = '127.0.0.1' }: ServerOptions) {
             if (body === null) throw new HttpError(404, `No street with streetId ${streetId}`);
             return geojson(req, body);
           }),
+        ),
       },
 
       '/api/parcels/:parcelId': {
-        GET: (req) =>
+        GET: guarded((req) =>
           handle(req, async () => {
             const { parcelId } = req.params;
             if (!/^\d{10}$/.test(parcelId)) throw new HttpError(400, 'parcelId must be 10 digits');
@@ -345,10 +368,17 @@ export function createServer({ port, hostname = '127.0.0.1' }: ServerOptions) {
             if (body === null) throw new HttpError(404, `No parcel with parcelId ${parcelId}`);
             return geojson(req, body);
           }),
+        ),
       },
+
+      // The MCP server, when mounted; otherwise a 404 like any unknown path.
+      '/mcp': guarded((req) =>
+        mcp ? handle(req, () => mcp(req)) : json(req, { error: 'Not found' }, 404),
+      ),
     },
 
-    // Anything the routes above don't match: unknown paths and non-GET methods.
-    fetch: (req) => json(req, { error: 'Not found' }, 404),
+    // Anything the routes above don't match: unknown paths, non-GET methods and CORS preflights
+    // (the guard answers OPTIONS before the 404).
+    fetch: guarded((req) => json(req, { error: 'Not found' }, 404)),
   });
 }

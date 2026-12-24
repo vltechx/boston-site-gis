@@ -1,0 +1,95 @@
+# AWS SAM template: the API and MCP server as one Lambda behind a public Function URL, with the
+# guards that keep an open endpoint cheap: a concurrency cap, a rate limit, a $1 budget alarm and
+# short log retention. Deploy from the repository root (see DEPLOY.md):
+#   sam build -t deploy/template.yaml && sam deploy --guided
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Boston Site GIS - REST API and MCP server (Bun on Lambda) over Postgres/PostGIS on Neon
+
+Parameters:
+  DatabaseUrl:
+    Type: String
+    NoEcho: true
+    Description: Neon pooled connection string for the read-only role (postgres://app_readonly:...-pooler.../neondb?sslmode=require)
+  AllowedOrigins:
+    Type: String
+    Description: Comma-separated browser origins allowed to call the API (your Vercel URL, e.g. https://boston-site-gis.vercel.app)
+  AlertEmail:
+    Type: String
+    Description: Email address for the monthly $1 budget alert
+  PublicAccess:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Set to false to switch the API off (503) without redeploying the code
+  ReservedConcurrency:
+    Type: Number
+    Default: 5
+    Description: Most copies of the function running at once (caps cost). Use 0 for no cap if your account's concurrency quota is too low to reserve any.
+
+Conditions:
+  CapConcurrency: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+
+Resources:
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      Architectures: [arm64]
+      MemorySize: 512
+      Timeout: 15
+      ReservedConcurrentExecutions: !If [CapConcurrency, !Ref ReservedConcurrency, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          DATABASE_URL: !Ref DatabaseUrl
+          DB_POOL_MAX: '2'
+          DB_PREPARE: 'false' # Neon's pooled endpoint runs PgBouncer in transaction mode
+          ALLOWED_ORIGINS: !Ref AllowedOrigins
+          PUBLIC_ACCESS: !Ref PublicAccess
+          RATE_LIMIT_PER_MIN: '60'
+          CACHE_MAX_AGE_S: '300'
+      FunctionUrlConfig:
+        AuthType: NONE # public: anyone can call it; the guards in server/src/guard.ts keep it safe
+      LoggingConfig:
+        LogGroup: !Ref ApiLogs
+    Metadata:
+      Dockerfile: deploy/api.Dockerfile
+      DockerContext: ..
+      DockerTag: latest
+
+  ApiLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/boston-site-gis-api
+      RetentionInDays: 7
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: boston-site-gis-1-usd
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 1
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 50 # percent of $1
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  ApiUrl:
+    Description: Public URL of the API (set it as VITE_API_URL in Vercel); the MCP endpoint is this URL plus /mcp
+    Value: !GetAtt ApiFunctionUrl.FunctionUrl

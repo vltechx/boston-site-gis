@@ -2,6 +2,8 @@
 // web/.env.local at build time; only VITE_-prefixed names reach the browser.
 interface ImportMetaEnv {
   readonly VITE_MAPBOX_TOKEN?: string;
+  /** The hosted API's address (e.g. a Lambda Function URL); unset locally, where Vite proxies /api. */
+  readonly VITE_API_URL?: string;
 }
 
 interface ImportMeta {

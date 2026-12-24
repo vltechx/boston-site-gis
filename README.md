@@ -31,7 +31,8 @@ drawing before each capture.
 - **Backend:** Bun, a `Bun.serve` REST API, `Bun.SQL` with parameterized queries, GeoJSON built in PostGIS
 - **Frontend:** React 19 + Vite, Tailwind CSS v4, Mapbox GL JS
 - **Data:** Boston open data (streets and parcels from data.boston.gov); utilities from OpenStreetMap through the Overpass API, converted with osmtogeojson
-- **AI integration:** MCP server on the official TypeScript MCP SDK (stdio), with zod-typed, read-only tools
+- **AI integration:** MCP server on the official TypeScript MCP SDK, over stdio locally and stateless Streamable HTTP when hosted, with zod-typed, read-only tools
+- **Hosting (see [DEPLOY.md](DEPLOY.md)):** Vercel (front end), AWS Lambda container image with the Lambda Web Adapter and a public Function URL (API + MCP, AWS SAM), Neon (Postgres + PostGIS); guarded by a rate limit, CORS, an off switch, a read-only database role and a concurrency cap
 - **Testing tools:** `bun test` (API integration tests, MCP server tests), `tsc`, Playwright (demo images)
 
 ## Roadmap
@@ -46,6 +47,8 @@ drawing before each capture.
    parcels are within 100 m of Boylston St?"*, answered through the API
 8. ✅ Utilities layer from OpenStreetMap (power lines, cables, pipelines, substations), with a
    conflict check that flags utilities running along or crossing a street
+9. 🚧 Public deployment: Vercel, AWS Lambda and Neon, open to everyone and kept cheap by guards
+   ([DEPLOY.md](DEPLOY.md))
 
 ## Layout
 
@@ -61,6 +64,8 @@ boston-site-gis/
 │   │   ├── db.ts            shared Postgres client (Bun.SQL)
 │   │   ├── app.ts           REST API: routes, validation and queries
 │   │   ├── app.test.ts      API integration tests (bun test)
+│   │   ├── guard.ts         public-hosting guards: off switch, CORS, rate limit, cache header
+│   │   ├── guard.test.ts    guard and routing tests (no database needed)
 │   │   ├── server.ts        starts the API
 │   │   ├── osm/utilities.ts the Overpass query and the OSM-to-utility conversion
 │   │   └── scripts/
@@ -73,6 +78,7 @@ boston-site-gis/
 │   ├── .env.example         template for web/.env.local (committed)
 │   ├── .env.local           Mapbox token (git-ignored)
 │   ├── vite.config.ts       React and Tailwind plugins, /api proxy, chunk-size limit
+│   ├── vercel.json          Vercel build settings (Bun, Vite, dist)
 │   ├── playwright.config.ts Playwright, only for the README images
 │   ├── e2e/                 screenshots.docs.ts (makes docs/images/) and its preflight checks
 │   ├── index.html
@@ -86,14 +92,18 @@ boston-site-gis/
 │   │   └── format.ts        length, area and distance formatting
 │   ├── tsconfig.json
 │   └── package.json         scripts
-├── mcp/                     MCP server for AI assistants (stdio)
+├── mcp/                     MCP server for AI assistants (stdio locally, HTTP when hosted)
 │   ├── src/
 │   │   ├── index.ts         starts the server on stdio
+│   │   ├── http.ts          the same server over stateless Streamable HTTP (mounted at /mcp when hosted)
 │   │   ├── server.ts        the four tools, their schemas and descriptions
 │   │   ├── api.ts           client for the REST API
-│   │   └── server.test.ts   tests through an MCP client (fake API, real API, stdio)
+│   │   ├── server.test.ts   tests through an MCP client (fake API, real API, stdio)
+│   │   └── http.test.ts     tests of the HTTP transport (fake API)
 │   ├── tsconfig.json
 │   └── package.json         scripts
+├── deploy/                  hosting: Lambda Dockerfile, AWS SAM template, read-only database role
+├── DEPLOY.md                step-by-step deployment to Neon, AWS Lambda and Vercel
 ├── .mcp.json                registers the MCP server with Claude Code for this repo
 ├── docs/images/             README screenshot and demo GIF
 ├── LICENSE                  MIT

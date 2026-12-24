@@ -13,4 +13,10 @@ if (!url) {
  * never spliced into the SQL text, e.g. sql`SELECT * FROM parcels WHERE parcel_id = ${id}`.
  * Transactions: sql.begin(async (tx) => { ... }) commits on return and rolls back on throw.
  */
-export const sql = new SQL(url);
+export const sql = new SQL(url, {
+  // Hosted on Lambda, each instance handles one request at a time, so a small pool is enough and
+  // keeps the total connection count low (instances x DB_POOL_MAX). Unset: Bun's default.
+  ...(process.env.DB_POOL_MAX ? { max: Number(process.env.DB_POOL_MAX) } : {}),
+  // DB_PREPARE=false turns off named prepared statements, for poolers in transaction mode.
+  ...(process.env.DB_PREPARE === 'false' ? { prepare: false } : {}),
+});
