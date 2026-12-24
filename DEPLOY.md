@@ -49,6 +49,10 @@ and [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/lates
 
 6. Build the app's connection string from Neon's **pooled** host (it has `-pooler` in the name)
    with the new role: `postgres://app_readonly:PASSWORD@ep-...-pooler.us-east-2.aws.neon.tech/neondb?sslmode=require`.
+   Replace `PASSWORD` with the role's password and `ep-...-pooler…` with the host from your Neon
+   connection string; don't paste Neon's whole string into it. The result is one URL with one `@`
+   and the user `app_readonly`, never `neondb_owner`. If the password has `@ / ? #` in it, URL-encode them.
+   Check it before deploying (input hidden): `read -rs DATABASE_URL && export DATABASE_URL && bun run src/scripts/check-database-url.ts`.
    Optional check: point your local API at it (`DATABASE_URL=... DB_PREPARE=false bun run dev`)
    and search for a street in the local web app.
 
@@ -85,6 +89,8 @@ curl "$API_URL/api/streets?q=boylston"
 ```
 
 Later changes: `sam build -t deploy/template.yaml && sam deploy` (the answers are saved in `samconfig.toml`).
+To change only the connection string, without a build: `deploy/set-database-url.sh` (it asks for the
+string without echoing it, checks it by connecting as that role, updates the stack and calls `/api/health`).
 
 ## 3. Front end on Vercel
 
@@ -130,5 +136,8 @@ All guard settings are off unless set, so local development is unchanged.
   to have AWS add the permissions.
 - **Browser shows a CORS error**: `ALLOWED_ORIGINS` must match the site's origin exactly
   (`https://…vercel.app`, no trailing slash). Preview deployments have other URLs; add them comma-separated if needed.
+- **`/api/health` answers Internal Server Error**: the function failed at start-up. Read the reason with
+  `aws logs tail /aws/lambda/boston-site-gis-api --region us-east-2 --since 10m`. `DATABASE_URL is malformed: …`
+  or `password authentication failed` means the connection string is wrong: fix it with `deploy/set-database-url.sh`.
 - **`prepared statement … does not exist`**: keep `DB_PREPARE=false` with Neon's pooled endpoint.
 - **Slow first request**: Neon and Lambda were both idle; open the app once before a demo.

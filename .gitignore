@@ -22,3 +22,5 @@ server/data/
 .idea/
 .vscode/*
 !.vscode/extensions.json
+samconfig.toml
+.aws-sam/
