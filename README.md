@@ -1,5 +1,7 @@
 # Boston Site GIS
 
+Boston's streets, parcels and utilities, for people and for AI.
+
 A portfolio project for practicing spatial data work end to end: **PostgreSQL + PostGIS** for
 storage and spatial queries, **GeoJSON** as the interchange format, a **TypeScript REST API on
 Bun**, a **React + Tailwind + Mapbox GL** front end, and an **MCP server** so an AI assistant can
