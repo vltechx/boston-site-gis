@@ -2,8 +2,10 @@
 //
 // Hosted (see DEPLOY.md), the same process also serves the MCP server at POST /mcp when
 // MCP_HTTP=1, and HOST=0.0.0.0 makes it listen on every interface. The guards in guard.ts (off
-// switch, CORS, rate limit, cache header) read their settings from the environment too.
+// switch, CORS, rate limit, cache header) and the daily caps in dailyCaps.ts read their settings
+// from the environment too.
 import { createServer, type ServerOptions } from './app.ts';
+import { createDailyCaps, dailyCapsConfigFromEnv, NO_DAILY_CAPS } from './dailyCaps.ts';
 import { sql } from './db.ts';
 
 const port = Number(process.env.PORT ?? 4001);
@@ -20,7 +22,16 @@ async function mcpHandler(): Promise<ServerOptions['mcp']> {
   return createMcpHttpHandler(createApi(`http://127.0.0.1:${port}`), mcpOptionsFromEnv());
 }
 
-const server = createServer({ port, hostname, mcp: await mcpHandler() });
+/** Daily caps when DAILY_CAPS_TABLE names a DynamoDB table (hosted); none locally. The AWS SDK
+ *  is loaded only then. */
+async function dailyCaps(): Promise<ServerOptions['caps']> {
+  const table = process.env.DAILY_CAPS_TABLE?.trim();
+  if (!table) return NO_DAILY_CAPS;
+  const { DynamoCounterStore } = await import('./dynamoCounterStore.ts');
+  return createDailyCaps(dailyCapsConfigFromEnv(), new DynamoCounterStore(table));
+}
+
+const server = createServer({ port, hostname, caps: await dailyCaps(), mcp: await mcpHandler() });
 console.log(`API listening on ${server.url}${process.env.MCP_HTTP === '1' ? ' (MCP at /mcp)' : ''}`);
 
 // Ctrl-C / docker stop: finish in-flight requests, then close the database pool.

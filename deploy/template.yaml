@@ -54,6 +54,16 @@ Resources:
           RATE_LIMIT_PER_MIN: '60'
           CACHE_MAX_AGE_S: '300'
           MAPBOX_STATIC_TOKEN: !Ref MapboxStaticToken # map_snapshot; empty means the tool says it isn't set up
+          # Daily caps (server/src/dailyCaps.ts), counted in DailyCapsTable; reset at midnight Boston time.
+          DAILY_CAPS_TABLE: !Ref DailyCapsTable
+          DAILY_API_PER_IP: '5000' # website requests per client IP
+          DAILY_MCP_PER_IP: '500' # MCP tool calls per client IP (Claude connectors share Anthropic's IPs)
+          DAILY_MCP_TOTAL: '5000' # MCP tool calls, everyone together
+          DAILY_SNAPSHOT_PER_IP: '25' # map pictures per client IP
+          DAILY_SNAPSHOT_TOTAL: '300' # map pictures, everyone together: the Mapbox spending ceiling
+      Policies:
+        - DynamoDBWritePolicy:
+            TableName: !Ref DailyCapsTable
       FunctionUrlConfig:
         AuthType: NONE # public: anyone can call it; the guards in server/src/guard.ts keep it safe
       LoggingConfig:
@@ -62,6 +72,27 @@ Resources:
       Dockerfile: deploy/api.Dockerfile
       DockerContext: ..
       DockerTag: latest
+
+  # The daily caps' counts: one small item per day, scope and client, deleted by TTL after two
+  # days. Provisioned capacity inside DynamoDB's always-free allowance (25 write units): under a
+  # flood, writes are throttled instead of billed, and the caps then keep the website and the free
+  # tools working while map pictures pause.
+  DailyCapsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 1
+        WriteCapacityUnits: 20
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
 
   ApiLogs:
     Type: AWS::Logs::LogGroup

@@ -35,7 +35,7 @@ drawing before each capture.
 - **Frontend:** React 19 + Vite, Tailwind CSS v4, Mapbox GL JS
 - **Data:** Boston open data (streets and parcels from data.boston.gov); utilities from OpenStreetMap through the Overpass API, converted with osmtogeojson
 - **AI integration:** MCP server on the official TypeScript MCP SDK, over stdio locally and stateless Streamable HTTP when hosted, with zod-typed, read-only tools
-- **Hosting (see [DEPLOY.md](DEPLOY.md)):** Vercel (front end), AWS Lambda container image with the Lambda Web Adapter and a public Function URL (API + MCP, AWS SAM), Neon (Postgres + PostGIS); guarded by a rate limit, CORS, an off switch, a read-only database role and a concurrency cap
+- **Hosting (see [DEPLOY.md](DEPLOY.md)):** Vercel (front end), AWS Lambda container image with the Lambda Web Adapter and a public Function URL (API + MCP, AWS SAM), Neon (Postgres + PostGIS); guarded by a rate limit, daily caps (DynamoDB), CORS, an off switch, a read-only database role and a concurrency cap
 - **Testing tools:** `bun test` (API integration tests, MCP server tests), `tsc`, Playwright (demo images)
 
 ## Roadmap
@@ -69,6 +69,9 @@ boston-site-gis/
 │   │   ├── app.test.ts      API integration tests (bun test)
 │   │   ├── guard.ts         public-hosting guards: off switch, CORS, rate limit, cache header
 │   │   ├── guard.test.ts    guard and routing tests (no database needed)
+│   │   ├── dailyCaps.ts     daily caps per client and in total, reset at midnight Boston time
+│   │   ├── dynamoCounterStore.ts  the daily counts in DynamoDB (hosted)
+│   │   ├── dailyCaps.test.ts      daily caps tests (in-memory counts, fake DynamoDB)
 │   │   ├── server.ts        starts the API
 │   │   ├── osm/utilities.ts the Overpass query and the OSM-to-utility conversion
 │   │   └── scripts/

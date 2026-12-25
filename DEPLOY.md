@@ -14,6 +14,7 @@ Claude / MCP clients ──POST /mcp──▶   └─ MCP server (same process,
 | React + Mapbox UI | Vercel (Hobby) | Free for personal projects |
 | Bun API + MCP server | AWS Lambda (container image) + Function URL | 1M requests and 400,000 GB-seconds a month, always free |
 | Postgres + PostGIS | Neon (Free) | 1 GB storage and 100 CU-hours a month per project; stops at its limits instead of billing |
+| Daily caps' counts | DynamoDB (provisioned, 20 write units) | 25 read and 25 write units, always free |
 
 You need: Bun, the [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
 and [AWS SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html)
@@ -146,6 +147,7 @@ The API is read-only, so the risks of an open endpoint are a surprise bill and d
 | --- | --- | --- |
 | Off switch: every request answers 503 | `server/src/guard.ts` | `PUBLIC_ACCESS=false` (Lambda console → Configuration → Environment variables, or redeploy with `PublicAccess=false`) |
 | Per-IP rate limit, 429 with Retry-After (also for `/mcp`, so for `map_snapshot`'s Mapbox requests) | `server/src/guard.ts` | `RATE_LIMIT_PER_MIN=60` |
+| Daily caps per client IP and for everyone together, reset at midnight Boston time (see below) | `server/src/dailyCaps.ts` | `DAILY_*` in `deploy/template.yaml` |
 | CORS for the deployed front end only | `server/src/guard.ts` | `ALLOWED_ORIGINS` |
 | Browser caching of results | `server/src/guard.ts` | `CACHE_MAX_AGE_S=300` |
 | Input limits (distance ≤ 200 m, ≤ 100 m for utilities, capped results) | `server/src/app.ts`, `mcp/src/server.ts` | in code |
@@ -156,6 +158,35 @@ The API is read-only, so the risks of an open endpoint are a surprise bill and d
 | Neon stops at its free limits instead of billing | Neon Free plan | — |
 
 All guard settings are off unless set, so local development is unchanged.
+
+### Daily caps
+
+The per-minute limit stops bursts; the daily caps put a ceiling on a whole day:
+
+| What | Per client IP per day | Everyone together per day |
+| --- | --- | --- |
+| Website requests (`GET /api/...`, not `/api/health`) | 5,000 | no cap |
+| MCP tool calls, map pictures included | 500 | 5,000 |
+| `map_snapshot` pictures | 25 | 300 |
+
+- **Why these numbers.** A heavy visit to the site makes a few hundred requests, and a question to
+  the MCP server takes two to four tool calls. Each picture is a paid Mapbox request: 300 a day is
+  about 9,300 a month, well inside Mapbox's free allowance for static images. The website has no
+  shared cap, because one client could then take the map down for everyone, and its requests
+  cost next to nothing.
+- **Claude connectors share addresses.** Requests through a Claude connector come from Anthropic's
+  servers, so for them a per-IP cap is per Claude server, not per person; the shared caps are what
+  bound use. The per-IP caps still limit clients that connect directly.
+- **What a client sees.** The website gets a 429 with the reason and `Retry-After`; an MCP tool call
+  gets a tool error the assistant can read, such as *"Today's limit of 300 map pictures for
+  everyone is reached. It resets at midnight Boston time, in 5 h 12 min. map_link and the other
+  tools still work."* Only accepted requests are counted.
+- **Where the counts live.** A DynamoDB table, `DailyCapsTable`, shared by every copy of the
+  function. Each count is one item, deleted two days later by DynamoDB's TTL, and client IPs are
+  stored hashed with the day. If the table can't be reached, the website and the free tools keep
+  working and map pictures pause.
+- **Changing a number.** Edit `DAILY_*` in `deploy/template.yaml` (0 means no cap) and run
+  `sam build -t deploy/template.yaml && sam deploy`.
 
 ## Troubleshooting
 

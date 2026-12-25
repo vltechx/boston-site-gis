@@ -5,7 +5,8 @@
 // (ST_AsGeoJSON + json_build_object) and returned as-is, so large feature collections are
 // never parsed and re-serialized in JavaScript.
 import { sql } from './db.ts';
-import { createGuard, type Guard } from './guard.ts';
+import { type DailyCaps, NO_DAILY_CAPS } from './dailyCaps.ts';
+import { clientIp, createGuard, type Guard } from './guard.ts';
 
 /** Largest search radius, in meters. Around the longest street (Commonwealth Ave, 24 km),
  *  200 m already returns about 2,900 parcels. */
@@ -291,6 +292,8 @@ export type ServerOptions = {
   /** Off switch, CORS, rate limit and cache headers; from environment variables by default
    *  (all off unless set, see guard.ts). */
   guard?: Guard;
+  /** Daily caps per client and in total (dailyCaps.ts); none unless given. */
+  caps?: DailyCaps;
   /** Answers MCP requests at /mcp when set (server.ts mounts the MCP server when MCP_HTTP=1). */
   mcp?: (req: Request) => Promise<Response>;
 };
@@ -298,12 +301,18 @@ export type ServerOptions = {
 /** What the route handlers use of Bun's server: the client's socket address. */
 type PeerInfo = { requestIP(req: Request): { address: string } | null };
 
-export function createServer({ port, hostname = '127.0.0.1', guard = createGuard(), mcp }: ServerOptions) {
-  /** Runs the guard before a route (it may answer instead) and adds its headers after. */
+export function createServer({ port, hostname = '127.0.0.1', guard = createGuard(), caps = NO_DAILY_CAPS, mcp }: ServerOptions) {
+  /** Runs the guard and the daily caps before a route (either may answer instead) and adds the
+   *  guard's headers (CORS, cache) after. */
   const guarded =
     <R extends Request>(fn: (req: R) => Promise<Response> | Response) =>
-    async (req: R, peer: PeerInfo): Promise<Response> =>
-      guard.block(req, peer.requestIP(req)?.address) ?? guard.finish(req, await fn(req));
+    async (req: R, peer: PeerInfo): Promise<Response> => {
+      const socketIp = peer.requestIP(req)?.address;
+      const blocked = guard.block(req, socketIp);
+      if (blocked) return blocked;
+      const capped = await caps.check(req, clientIp(req, socketIp));
+      return guard.finish(req, capped ?? (await fn(req)));
+    };
 
 
   return Bun.serve({
