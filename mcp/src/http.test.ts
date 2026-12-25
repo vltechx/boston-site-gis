@@ -42,7 +42,8 @@ describe('MCP over Streamable HTTP (stateless)', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('Mcp-Session-Id')).toBeNull(); // stateless: no sessions
     const body = (await res.json()) as RpcReply;
-    expect((body.result?.serverInfo as { name: string }).name).toBe('boston-site-gis');
+    // title is the readable name: Claude fills it in as the connector's name.
+    expect(body.result?.serverInfo).toMatchObject({ name: 'boston-site-gis', title: 'Boston Site GIS' });
   });
 
   test('tools/list works on its own request, with no session', async () => {

@@ -71,7 +71,7 @@ To show a street rather than describe it: map_snapshot returns a picture of the 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
 export function createServer(api: GisApi, options: McpOptions = {}): McpServer {
-  const server = new McpServer({ name: 'boston-site-gis', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: 'boston-site-gis', title: 'Boston Site GIS', version: '0.1.0' }, { instructions: INSTRUCTIONS });
   const siteUrl = options.siteUrl ?? DEFAULT_SITE_URL;
 
   server.registerTool(
