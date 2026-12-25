@@ -15,17 +15,19 @@ after a quiet spell takes a few seconds while the database and API wake up.
 
 ## See it
 
-Search for a street and pick it: the map flies to it and shades the parcels within the chosen
-distance. Switch on Utilities to check what OpenStreetMap maps near the street: power lines,
-underground cables, pipelines and substations, with the ones that run along or cross the street
-highlighted. Click a parcel or a utility for its details:
+Ask Claude about a street, through the MCP server, and it answers with a map picture and a link
+to the live site. There, search for a street and pick it: the map flies to it and shades the
+parcels within the chosen distance. Switch on Utilities to check what OpenStreetMap maps near the
+street: power lines, underground cables, pipelines and substations, with the ones that run along
+or cross the street highlighted. Click a parcel or a utility for its details:
 
-![Demo: typing "boyl" lists matching streets with their neighborhoods; picking Boylston St in Boston flies the map to it and shades the 28 parcels within 10 m; dragging the parcel slider to 50 m raises the count to 229. Utilities are switched on and the distance stepped from 10 to 100 m: underground cables appear along the street with a yellow "runs along" halo, the count goes from 7 to 9 utilities with "4 run along the street", and substations appear. The map zooms in around Massachusetts Ave; clicking the 115 kV underground cable opens its card (runs along the street for 1578 m, Eversource, 115 kV, underground), then clicking the MBTA substation opens its card (near the street, 29.7 m away). Utilities are switched off again and the layer and its OpenStreetMap credit disappear](docs/images/demo.gif)
+![Demo: in Claude, with the hosted server added as a custom connector, the prompt "Show me a map of Boylston St in Boston with the parcels and utilities within 10 m, and give me a link to explore it live". Claude uses Boston Site GIS and replies with a map picture of Boylston St: the street in blue, the 28 parcels within 10 m in orange, cables that run along the street in yellow and nearby lines in violet, with a legend and the OpenStreetMap and Mapbox credit. The picture opens large in a side panel and full screen, then the link opens the live site zoomed to Boylston St with the parcel slider at 10 m. Utilities are switched on and stepped from 10 to 50 m (8 utilities, 4 run along the street). The map zooms in around Massachusetts Ave: clicking the Carver Street - Scotia - Brighton 115 kV cable opens its card (runs along the street for 1,578 m, Eversource, underground), then clicking the MBTA substation opens its card. Dragging the parcel slider to 50 m raises the count to 229. Typing "beacon st" and picking Beacon St (Boston, Brighton) flies the map there, with 716 parcels and 4 utilities within 50 m: 1 runs along the street and 3 cross it, in red](docs/images/demo.gif)
 
-Both images are made by a Playwright script, [web/e2e/screenshots.docs.ts](web/e2e/screenshots.docs.ts).
-With the database (seeded, utilities included), API and Vite running: `cd web && bun run screenshots`
-(needs Google Chrome and ffmpeg). It waits for the map's tiles, parcels and utilities to finish
-drawing before each capture.
+The demo joins a screen recording of Claude with a recording of the live site made by a script. The
+still image above is made by a Playwright script, [web/e2e/screenshots.docs.ts](web/e2e/screenshots.docs.ts):
+with the database (seeded, utilities included), API and Vite running, `cd web && bun run screenshots`
+(needs Google Chrome). It waits for the map's tiles, parcels and utilities to finish drawing before
+the capture.
 
 ## Tech stack
 
@@ -86,7 +88,7 @@ boston-site-gis/
 │   ├── vite.config.ts       React and Tailwind plugins, /api proxy, chunk-size limit
 │   ├── vercel.json          Vercel build settings (Bun, Vite, dist)
 │   ├── playwright.config.ts Playwright, only for the README images
-│   ├── e2e/                 screenshots.docs.ts (makes docs/images/) and its preflight checks
+│   ├── e2e/                 screenshots.docs.ts (makes docs/images/hero.png) and its preflight checks
 │   ├── index.html
 │   ├── src/
 │   │   ├── main.tsx         mounts <App /> in StrictMode
@@ -129,7 +131,7 @@ boston-site-gis/
 - [Bun](https://bun.sh) 1.2 or later
 - `unzip` (preinstalled on macOS and most Linux distributions; the parcels download is a zip)
 - A free [Mapbox](https://account.mapbox.com/) account, for a public access token (`pk.…`)
-- Only to regenerate the README images: Google Chrome and [ffmpeg](https://ffmpeg.org/)
+- Only to regenerate the README's still image: Google Chrome
 
 ## Setup
 
@@ -186,7 +188,7 @@ In `web/`:
 | `bun run build`     | Type-check, then build the static site into `web/dist/`              |
 | `bun run preview`   | Serve the built `dist/` locally                                      |
 | `bun run typecheck` | Type-check `src/` and `e2e/` with `tsc` (Vite strips types without checking them) |
-| `bun run screenshots` | Remake `docs/images/hero.png` and `demo.gif` (needs the database, API and Vite running, and ffmpeg) |
+| `bun run screenshots` | Remake `docs/images/hero.png` (needs the database, API and Vite running) |
 
 In `mcp/`:
 

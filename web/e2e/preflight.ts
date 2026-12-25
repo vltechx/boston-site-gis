@@ -1,6 +1,5 @@
 // Runs before the screenshot script: fails fast, with what to do, if something it needs is
 // missing. Checks that the Mapbox token is set without ever printing it.
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
@@ -30,12 +29,5 @@ export default async function preflight(): Promise<void> {
       `No healthy API at ${APP_URL}/api/health. Start the database and API ` +
         '(cd server && bun run db:up && bun run dev) and Vite (cd web && bun run dev).',
     );
-  }
-
-  // 3. ffmpeg, which turns the GIF's frames into demo.gif.
-  try {
-    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore' });
-  } catch {
-    throw new Error('ffmpeg is not on PATH; it is needed for demo.gif (macOS: brew install ffmpeg).');
   }
 }
