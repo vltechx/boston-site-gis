@@ -3,7 +3,10 @@
     "boston-site-gis": {
       "command": "bun",
       "args": ["mcp/src/index.ts"],
-      "env": { "BOSTON_SITE_GIS_API_URL": "http://127.0.0.1:4001" }
+      "env": {
+        "BOSTON_SITE_GIS_API_URL": "http://127.0.0.1:4001",
+        "MAPBOX_STATIC_TOKEN": "${MAPBOX_STATIC_TOKEN:-}"
+      }
     }
   }
 }

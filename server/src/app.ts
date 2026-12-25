@@ -129,12 +129,21 @@ async function searchStreets(q: string, limit: number): Promise<StreetSummary[]>
   `;
 }
 
-/** The street's segments as a FeatureCollection with a bbox, or null if there is no such street. */
+/** The street's segments as a FeatureCollection with a bbox, or null if there is no such street.
+ *  `street` (a GeoJSON foreign member) is the same summary street search gives, so a page opened
+ *  from a link with only a streetId can show the street's name, neighborhoods and length. */
 async function streetSegments(streetId: number): Promise<string | null> {
   const [row] = await sql`
     SELECT count(*)::int AS n,
            json_build_object(
              'type', 'FeatureCollection',
+             'street', json_build_object(
+               'streetId', ${streetId}::int,
+               'name', min(full_name),
+               'neighborhoods', coalesce(array_agg(DISTINCT neighborhood ORDER BY neighborhood)
+                                           FILTER (WHERE neighborhood IS NOT NULL), '{}'),
+               'segmentCount', count(*)::int,
+               'lengthM', round(sum(ST_Length(geom::geography)))::int),
              'bbox', json_build_array(round(ST_XMin(ST_Extent(geom))::numeric, ${COORD_DECIMALS}),
                                       round(ST_YMin(ST_Extent(geom))::numeric, ${COORD_DECIMALS}),
                                       round(ST_XMax(ST_Extent(geom))::numeric, ${COORD_DECIMALS}),

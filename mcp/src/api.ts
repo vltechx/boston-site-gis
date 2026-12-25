@@ -15,8 +15,23 @@ export type StreetSummary = {
 };
 
 /** A Position is [longitude, latitude]; a MultiPolygon is polygons of rings of positions. */
-type Position = [number, number];
-type MultiPolygon = { type: 'MultiPolygon'; coordinates: Position[][][] };
+export type Position = [number, number];
+export type MultiPolygon = { type: 'MultiPolygon'; coordinates: Position[][][] };
+export type MultiLineString = { type: 'MultiLineString'; coordinates: Position[][] };
+/** Utilities come as lines (power lines, cables, pipelines) or areas (substations). */
+export type UtilityGeometry =
+  | { type: 'LineString'; coordinates: Position[] }
+  | MultiLineString
+  | { type: 'Polygon'; coordinates: Position[][] }
+  | MultiPolygon;
+
+/** GET /api/streets/{streetId}: the street's segments, their bbox and the street's summary. */
+export type StreetDetail = {
+  type: 'FeatureCollection';
+  street: StreetSummary;
+  bbox: [number, number, number, number]; // [minLng, minLat, maxLng, maxLat]
+  features: { type: 'Feature'; geometry: MultiLineString }[];
+};
 
 export type NearbyParcel = {
   type: 'Feature';
@@ -33,9 +48,11 @@ export type ParcelDetail = {
 export const UTILITY_KINDS = ['power_line', 'minor_power_line', 'power_cable', 'pipeline', 'substation'] as const;
 export const UTILITY_RELATIONS = ['runs_along', 'crosses', 'nearby'] as const;
 
-/** One OpenStreetMap utility near a street (geometry left out: the tools don't return it). */
+/** One OpenStreetMap utility near a street. Only map_snapshot draws the geometry; the other
+ *  tools leave it out of their replies. */
 export type NearbyUtility = {
   type: 'Feature';
+  geometry: UtilityGeometry;
   properties: {
     osmId: string; // "way/123", also the path on openstreetmap.org
     kind: (typeof UTILITY_KINDS)[number];
@@ -54,6 +71,7 @@ export type NearbyUtility = {
 /** What the MCP tools need from the API. An interface, so tests can pass a fake. */
 export type GisApi = {
   searchStreets(query: string, limit: number): Promise<StreetSummary[]>;
+  street(streetId: number): Promise<StreetDetail>;
   parcelsNearStreet(streetId: number, distanceM: number): Promise<NearbyParcel[]>;
   parcel(parcelId: string): Promise<ParcelDetail>;
   utilitiesNearStreet(streetId: number, distanceM: number): Promise<NearbyUtility[]>;
@@ -94,6 +112,7 @@ export function createApi(baseUrl: string = DEFAULT_API_URL): GisApi {
   return {
     searchStreets: (query, limit) =>
       get<StreetSummary[]>(`/api/streets?${new URLSearchParams({ q: query, limit: String(limit) })}`),
+    street: (streetId) => get<StreetDetail>(`/api/streets/${streetId}`),
     parcelsNearStreet: async (streetId, distanceM) => {
       const params = new URLSearchParams({ distance: String(distanceM) });
       const body = await get<{ features: NearbyParcel[] }>(`/api/streets/${streetId}/parcels?${params}`);

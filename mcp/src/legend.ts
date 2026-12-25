@@ -1,0 +1,198 @@
+// Adds a legend strip under a map image: a title, a swatch per colour and the attribution. The
+// static map can't draw a legend itself, and a strip below never covers the map.
+//
+// Text is drawn with a 5x7 pixel font (the classic character-LCD one), so there are no font files
+// to ship and no native libraries to install on Lambda: pngjs, pure JavaScript, reads and writes
+// the PNG.
+import { PNG } from 'pngjs';
+
+export type Rgb = readonly [number, number, number];
+export type LegendItem = { label: string; color: Rgb; shape: 'line' | 'area' };
+export type Legend = { title: string; items: LegendItem[]; attribution: string };
+
+/** "#0284c7" as [2, 132, 199]. */
+export function rgb(hex: string): Rgb {
+  const n = Number.parseInt(hex.replace('#', ''), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+// ---------- the font ----------
+
+// One glyph per printable ASCII character from space (0x20) to tilde (0x7e): five columns, left
+// to right, each a 7-bit number whose lowest bit is the top row.
+// prettier-ignore
+const FONT_5X7 = [
+  0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x5f,0x00,0x00, 0x00,0x07,0x00,0x07,0x00, 0x14,0x7f,0x14,0x7f,0x14, // space ! " #
+  0x24,0x2a,0x7f,0x2a,0x12, 0x23,0x13,0x08,0x64,0x62, 0x36,0x49,0x55,0x22,0x50, 0x00,0x05,0x03,0x00,0x00, // $ % & '
+  0x00,0x1c,0x22,0x41,0x00, 0x00,0x41,0x22,0x1c,0x00, 0x08,0x2a,0x1c,0x2a,0x08, 0x08,0x08,0x3e,0x08,0x08, // ( ) * +
+  0x00,0x50,0x30,0x00,0x00, 0x08,0x08,0x08,0x08,0x08, 0x00,0x60,0x60,0x00,0x00, 0x20,0x10,0x08,0x04,0x02, // , - . /
+  0x3e,0x51,0x49,0x45,0x3e, 0x00,0x42,0x7f,0x40,0x00, 0x42,0x61,0x51,0x49,0x46, 0x21,0x41,0x45,0x4b,0x31, // 0 1 2 3
+  0x18,0x14,0x12,0x7f,0x10, 0x27,0x45,0x45,0x45,0x39, 0x3c,0x4a,0x49,0x49,0x30, 0x01,0x71,0x09,0x05,0x03, // 4 5 6 7
+  0x36,0x49,0x49,0x49,0x36, 0x06,0x49,0x49,0x29,0x1e, 0x00,0x36,0x36,0x00,0x00, 0x00,0x56,0x36,0x00,0x00, // 8 9 : ;
+  0x08,0x14,0x22,0x41,0x00, 0x14,0x14,0x14,0x14,0x14, 0x00,0x41,0x22,0x14,0x08, 0x02,0x01,0x51,0x09,0x06, // < = > ?
+  0x32,0x49,0x79,0x41,0x3e, 0x7e,0x11,0x11,0x11,0x7e, 0x7f,0x49,0x49,0x49,0x36, 0x3e,0x41,0x41,0x41,0x22, // @ A B C
+  0x7f,0x41,0x41,0x22,0x1c, 0x7f,0x49,0x49,0x49,0x41, 0x7f,0x09,0x09,0x09,0x01, 0x3e,0x41,0x49,0x49,0x7a, // D E F G
+  0x7f,0x08,0x08,0x08,0x7f, 0x00,0x41,0x7f,0x41,0x00, 0x20,0x40,0x41,0x3f,0x01, 0x7f,0x08,0x14,0x22,0x41, // H I J K
+  0x7f,0x40,0x40,0x40,0x40, 0x7f,0x02,0x0c,0x02,0x7f, 0x7f,0x04,0x08,0x10,0x7f, 0x3e,0x41,0x41,0x41,0x3e, // L M N O
+  0x7f,0x09,0x09,0x09,0x06, 0x3e,0x41,0x51,0x21,0x5e, 0x7f,0x09,0x19,0x29,0x46, 0x46,0x49,0x49,0x49,0x31, // P Q R S
+  0x01,0x01,0x7f,0x01,0x01, 0x3f,0x40,0x40,0x40,0x3f, 0x1f,0x20,0x40,0x20,0x1f, 0x3f,0x40,0x38,0x40,0x3f, // T U V W
+  0x63,0x14,0x08,0x14,0x63, 0x07,0x08,0x70,0x08,0x07, 0x61,0x51,0x49,0x45,0x43, 0x00,0x7f,0x41,0x41,0x00, // X Y Z [
+  0x02,0x04,0x08,0x10,0x20, 0x00,0x41,0x41,0x7f,0x00, 0x04,0x02,0x01,0x02,0x04, 0x40,0x40,0x40,0x40,0x40, // \ ] ^ _
+  0x00,0x01,0x02,0x04,0x00, 0x20,0x54,0x54,0x54,0x78, 0x7f,0x48,0x44,0x44,0x38, 0x38,0x44,0x44,0x44,0x20, // ` a b c
+  0x38,0x44,0x44,0x48,0x7f, 0x38,0x54,0x54,0x54,0x18, 0x08,0x7e,0x09,0x01,0x02, 0x0c,0x52,0x52,0x52,0x3e, // d e f g
+  0x7f,0x08,0x04,0x04,0x78, 0x00,0x44,0x7d,0x40,0x00, 0x20,0x40,0x44,0x3d,0x00, 0x7f,0x10,0x28,0x44,0x00, // h i j k
+  0x00,0x41,0x7f,0x40,0x00, 0x7c,0x04,0x18,0x04,0x78, 0x7c,0x08,0x04,0x04,0x78, 0x38,0x44,0x44,0x44,0x38, // l m n o
+  0x7c,0x14,0x14,0x14,0x08, 0x08,0x14,0x14,0x18,0x7c, 0x7c,0x08,0x04,0x04,0x08, 0x48,0x54,0x54,0x54,0x20, // p q r s
+  0x04,0x3f,0x44,0x40,0x20, 0x3c,0x40,0x40,0x20,0x7c, 0x1c,0x20,0x40,0x20,0x1c, 0x3c,0x40,0x30,0x40,0x3c, // t u v w
+  0x44,0x28,0x10,0x28,0x44, 0x0c,0x50,0x50,0x50,0x3c, 0x44,0x64,0x54,0x4c,0x44, 0x00,0x08,0x36,0x41,0x00, // x y z {
+  0x00,0x00,0x7f,0x00,0x00, 0x00,0x41,0x36,0x08,0x00, 0x08,0x04,0x08,0x10,0x08,                           // | } ~
+];
+/** © is seven columns wide: a ring with a C inside. */
+const COPYRIGHT = [0x1c, 0x22, 0x5d, 0x55, 0x55, 0x22, 0x1c];
+const GLYPH_ROWS = 7;
+
+/** Columns of one character. Accents are dropped (é → e); anything else unknown becomes "?". */
+function glyph(ch: string): readonly number[] {
+  if (ch === '©') return COPYRIGHT;
+  let code = ch.charCodeAt(0);
+  if (code < 0x20 || code > 0x7e) code = 0x3f; // ?
+  const at = (code - 0x20) * 5;
+  return FONT_5X7.slice(at, at + 5);
+}
+
+/** The text as the font can draw it: accents removed, dashes and curly quotes made plain. */
+export function plainText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"');
+}
+
+/** Width in pixels of text drawn at `scale` (one blank column between characters). */
+export function textWidth(text: string, scale: number): number {
+  const chars = [...plainText(text)];
+  if (chars.length === 0) return 0;
+  return chars.reduce((w, ch) => w + (glyph(ch).length + 1) * scale, 0) - scale;
+}
+
+// ---------- drawing ----------
+
+const SCALE = 2; // 10x14 px characters
+const LINE_H = GLYPH_ROWS * SCALE;
+const PAD = 12;
+const ROW_GAP = 8;
+const SWATCH_W = 26;
+const ITEM_GAP = 18;
+const WHITE: Rgb = [255, 255, 255];
+const TITLE_COLOR = rgb('#0f172a'); // Tailwind slate-900
+const LABEL_COLOR = rgb('#334155'); // slate-700
+const CREDIT_COLOR = rgb('#64748b'); // slate-500
+const BORDER_COLOR = rgb('#e2e8f0'); // slate-200
+
+type Op =
+  | { kind: 'text'; x: number; y: number; text: string; color: Rgb }
+  | { kind: 'swatch'; x: number; y: number; item: LegendItem };
+
+/** Where everything goes in a strip `width` pixels wide, and how tall the strip is. */
+function layout(width: number, legend: Legend): { ops: Op[]; height: number } {
+  const ops: Op[] = [];
+  const maxW = width - 2 * PAD;
+  ops.push({ kind: 'text', x: PAD, y: PAD, text: fit(legend.title, maxW), color: TITLE_COLOR });
+
+  let y = PAD + LINE_H + ROW_GAP + 2;
+  let x = PAD;
+  for (const item of legend.items) {
+    const w = SWATCH_W + 8 + textWidth(item.label, SCALE);
+    if (x > PAD && x + w > width - PAD) {
+      x = PAD;
+      y += LINE_H + ROW_GAP;
+    }
+    ops.push({ kind: 'swatch', x, y, item });
+    ops.push({ kind: 'text', x: x + SWATCH_W + 8, y, text: item.label, color: LABEL_COLOR });
+    x += w + ITEM_GAP;
+  }
+
+  // The credit goes at the right of the last row if it fits there, else on a row of its own.
+  const creditW = textWidth(legend.attribution, SCALE);
+  if (x + creditW > width - PAD) y += LINE_H + ROW_GAP;
+  ops.push({ kind: 'text', x: width - PAD - creditW, y, text: legend.attribution, color: CREDIT_COLOR });
+
+  return { ops, height: y + LINE_H + PAD };
+}
+
+/** Shortens text with "..." until it fits maxW pixels. */
+function fit(text: string, maxW: number): string {
+  if (textWidth(text, SCALE) <= maxW) return text;
+  let cut = plainText(text);
+  while (cut.length > 0 && textWidth(`${cut}...`, SCALE) > maxW) cut = cut.slice(0, -1);
+  return `${cut.trimEnd()}...`;
+}
+
+/** An RGBA canvas with the few drawing operations the legend needs. */
+class Canvas {
+  constructor(readonly png: PNG) {}
+
+  set(x: number, y: number, [r, g, b]: Rgb, alpha = 1) {
+    if (x < 0 || y < 0 || x >= this.png.width || y >= this.png.height) return;
+    const i = (y * this.png.width + x) * 4;
+    const d = this.png.data;
+    d[i] = Math.round(r * alpha + d[i]! * (1 - alpha));
+    d[i + 1] = Math.round(g * alpha + d[i + 1]! * (1 - alpha));
+    d[i + 2] = Math.round(b * alpha + d[i + 2]! * (1 - alpha));
+    d[i + 3] = 255;
+  }
+
+  rect(x: number, y: number, w: number, h: number, color: Rgb, alpha = 1) {
+    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) this.set(xx, yy, color, alpha);
+  }
+
+  text(x: number, y: number, text: string, color: Rgb) {
+    let cx = x;
+    for (const ch of plainText(text)) {
+      const cols = glyph(ch);
+      cols.forEach((bits, col) => {
+        for (let row = 0; row < GLYPH_ROWS; row++) {
+          if (bits & (1 << row)) this.rect(cx + col * SCALE, y + row * SCALE, SCALE, SCALE, color);
+        }
+      });
+      cx += (cols.length + 1) * SCALE;
+    }
+  }
+
+  swatch(x: number, y: number, { color, shape }: LegendItem) {
+    if (shape === 'line') {
+      this.rect(x, y + LINE_H / 2 - 2, SWATCH_W, 5, color);
+    } else {
+      this.rect(x + 2, y + 1, SWATCH_W - 4, LINE_H - 2, color, 0.45);
+      this.rect(x + 2, y + 1, SWATCH_W - 4, 1, color);
+      this.rect(x + 2, y + LINE_H - 2, SWATCH_W - 4, 1, color);
+      this.rect(x + 2, y + 1, 1, LINE_H - 2, color);
+      this.rect(x + SWATCH_W - 3, y + 1, 1, LINE_H - 2, color);
+    }
+  }
+}
+
+/** The map image with the legend strip added below it, as a PNG. */
+export function addLegend(mapPng: Uint8Array, legend: Legend): { png: Buffer; width: number; height: number } {
+  const map = PNG.sync.read(Buffer.from(mapPng));
+  const strip = layout(map.width, legend);
+  const out = new PNG({ width: map.width, height: map.height + strip.height });
+  const canvas = new Canvas(out);
+  canvas.rect(0, 0, out.width, out.height, WHITE);
+
+  // The map, flattened onto white in case it has transparent pixels.
+  for (let i = 0; i < map.width * map.height * 4; i += 4) {
+    const a = map.data[i + 3]! / 255;
+    for (let c = 0; c < 3; c++) out.data[i + c] = Math.round(map.data[i + c]! * a + 255 * (1 - a));
+  }
+
+  canvas.rect(0, map.height, out.width, 1, BORDER_COLOR);
+  for (const op of strip.ops) {
+    if (op.kind === 'text') canvas.text(op.x, map.height + op.y, op.text, op.color);
+    else canvas.swatch(op.x, map.height + op.y, op.item);
+  }
+  // RGB without alpha: the strip and the flattened map are opaque, and the file is a quarter smaller.
+  return { png: PNG.sync.write(out, { colorType: 2 }), width: out.width, height: out.height };
+}

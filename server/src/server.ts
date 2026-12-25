@@ -15,7 +15,9 @@ async function mcpHandler(): Promise<ServerOptions['mcp']> {
   if (process.env.MCP_HTTP !== '1') return undefined;
   const { createApi } = await import('../../mcp/src/api.ts');
   const { createMcpHttpHandler } = await import('../../mcp/src/http.ts');
-  return createMcpHttpHandler(createApi(`http://127.0.0.1:${port}`));
+  const { mcpOptionsFromEnv } = await import('../../mcp/src/server.ts');
+  // BOSTON_SITE_GIS_SITE_URL and MAPBOX_STATIC_TOKEN (map_link, map_snapshot) come from the environment.
+  return createMcpHttpHandler(createApi(`http://127.0.0.1:${port}`), mcpOptionsFromEnv());
 }
 
 const server = createServer({ port, hostname, mcp: await mcpHandler() });

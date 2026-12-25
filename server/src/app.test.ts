@@ -102,6 +102,17 @@ describe('GET /api/streets/:streetId', () => {
     expect(minY!).toBeWithin(42.2, 42.45);
   });
 
+  test('carries the same street summary as the search, for pages opened from a link', async () => {
+    const id = await boylstonStId();
+    const [fromSearch] = (await body<StreetSummary[]>(await get('/api/streets?q=boylston%20st&limit=50'))).filter(
+      (s) => s.streetId === id,
+    );
+    const fc = await body<FeatureCollection & { street: StreetSummary }>(await get(`/api/streets/${id}`));
+    expect(fromSearch).toBeDefined();
+    expect(fc.street).toEqual(fromSearch!);
+    expect(fc.street.segmentCount).toBe(fc.features.length);
+  });
+
   test('404 for an unknown street, 400 for a malformed id', async () => {
     expect((await get('/api/streets/999999')).status).toBe(404);
     expect((await get('/api/streets/12abc')).status).toBe(400);

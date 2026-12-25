@@ -22,6 +22,11 @@ Parameters:
     Default: 'true'
     AllowedValues: ['true', 'false']
     Description: Set to false to switch the API off (503) without redeploying the code
+  MapboxStaticToken:
+    Type: String
+    NoEcho: true
+    Default: ''
+    Description: Mapbox access token for the MCP map_snapshot tool (Static Images API). Empty turns the tool off. Set it with deploy/set-mapbox-token.sh, never in samconfig.toml
   ReservedConcurrency:
     Type: Number
     Default: 5
@@ -48,6 +53,7 @@ Resources:
           PUBLIC_ACCESS: !Ref PublicAccess
           RATE_LIMIT_PER_MIN: '60'
           CACHE_MAX_AGE_S: '300'
+          MAPBOX_STATIC_TOKEN: !Ref MapboxStaticToken # map_snapshot; empty means the tool says it isn't set up
       FunctionUrlConfig:
         AuthType: NONE # public: anyone can call it; the guards in server/src/guard.ts keep it safe
       LoggingConfig:

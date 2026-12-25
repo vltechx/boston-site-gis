@@ -8,6 +8,9 @@ const fakeApi: GisApi = {
   searchStreets: async () => [
     { streetId: 504, name: 'Boylston St', neighborhoods: ['Boston'], segmentCount: 58, lengthM: 4434 },
   ],
+  street: async () => {
+    throw new Error('not used');
+  },
   parcelsNearStreet: async () => [],
   parcel: async () => {
     throw new Error('not used');
@@ -45,7 +48,14 @@ describe('MCP over Streamable HTTP (stateless)', () => {
   test('tools/list works on its own request, with no session', async () => {
     const body = (await (await rpc('tools/list')).json()) as RpcReply;
     const names = (body.result?.tools as { name: string }[]).map((t) => t.name).sort();
-    expect(names).toEqual(['get_parcel', 'parcels_near_street', 'search_streets', 'utilities_near_street']);
+    expect(names).toEqual([
+      'get_parcel',
+      'map_link',
+      'map_snapshot',
+      'parcels_near_street',
+      'search_streets',
+      'utilities_near_street',
+    ]);
   });
 
   test('tools/call runs a tool through the API', async () => {

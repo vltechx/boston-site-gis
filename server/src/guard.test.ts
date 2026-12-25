@@ -161,3 +161,71 @@ describe('server routing with the guard', () => {
     expect(await res.json()).toEqual({ echoed: 'POST' });
   });
 });
+
+describe('the rate limit covers map_snapshot', () => {
+  let server: { url: URL; stop(force?: boolean): Promise<void> };
+  let base: string;
+  const mapboxCalls: string[] = [];
+
+  beforeAll(async () => {
+    process.env.DATABASE_URL ??= 'postgres://unused@127.0.0.1:1/unused'; // db.ts needs a URL; these paths never connect
+    const { createServer } = await import('./app.ts');
+    const { createMcpHttpHandler } = await import('../../mcp/src/http.ts');
+    const { FAKE_TOKEN, fakeMapbox, fakeStreet, fakeUtilities } = await import('../../mcp/src/testing.ts');
+    const mapbox = fakeMapbox();
+    const api = {
+      searchStreets: async () => [],
+      street: async () => fakeStreet(1),
+      parcelsNearStreet: async () => [],
+      parcel: async () => {
+        throw new Error('not used');
+      },
+      utilitiesNearStreet: async () => fakeUtilities(),
+    };
+    server = createServer({
+      port: 0,
+      guard: createGuard(config({ rateLimitPerMin: 1 })),
+      mcp: createMcpHttpHandler(api, {
+        mapboxToken: FAKE_TOKEN,
+        fetch: (async (url: string | URL | Request, init?: RequestInit) => {
+          mapboxCalls.push(String(url));
+          return mapbox.fetch(url, init);
+        }) as typeof fetch,
+      }),
+    });
+    base = server.url.href.replace(/\/$/, '');
+  });
+
+  afterAll(async () => {
+    await server.stop(true);
+  });
+
+  const snapshot = () =>
+    fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        'X-Forwarded-For': '203.0.113.7', // one client, as the Function URL reports it
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'map_snapshot', arguments: { streetId: 1, radiusM: 25 } },
+      }),
+    });
+
+  test('a second picture within the minute is refused with 429, before Mapbox is asked again', async () => {
+    const first = await snapshot();
+    expect(first.status).toBe(200);
+    const reply = (await first.json()) as { result: { isError?: boolean; content: { type: string }[] } };
+    expect(reply.result.isError).toBeFalsy();
+    expect(reply.result.content[0]!.type).toBe('image');
+
+    const second = await snapshot();
+    expect(second.status).toBe(429);
+    expect(second.headers.get('Retry-After')).not.toBeNull();
+    expect(mapboxCalls).toHaveLength(1);
+  });
+});

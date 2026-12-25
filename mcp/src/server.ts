@@ -1,4 +1,4 @@
-// The MCP server: four read-only tools over the REST API, so an AI assistant (Claude Code,
+// The MCP server: six read-only tools over the REST API, so an AI assistant (Claude Code,
 // Claude Desktop, any MCP client) can answer questions such as "which parcels are within
 // 100 m of Boylston St?" or "which mapped utilities run under Beacon St?" in plain English.
 //
@@ -6,10 +6,14 @@
 // parcels_near_street counts and lists the parcels near it, get_parcel gives one parcel's
 // details, and utilities_near_street checks the OpenStreetMap utilities along the street. Replies leave out geometry, which would cost the assistant a lot of context and
 // tell it little; get_parcel gives a parcel's center and a map link instead.
+//
+// Two tools show a street instead of describing it: map_link returns a link to the live site
+// zoomed to the street, and map_snapshot returns a PNG of it (Mapbox Static Images API).
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ApiError, type GisApi, type ParcelDetail, UTILITY_KINDS, UTILITY_RELATIONS } from './api.ts';
+import { ApiError, type GisApi, type ParcelDetail, type StreetSummary, UTILITY_KINDS, UTILITY_RELATIONS } from './api.ts';
+import { ATTRIBUTION, COLORS, legendItems, renderSnapshot, SnapshotError, staticMapRequest } from './snapshot.ts';
 
 export const MAX_DISTANCE_M = 200; // the API's cap: wider rings return too many parcels
 const DISTANCE_THRESHOLDS_M = [5, 10, 25, 50, 100, 150, 200];
@@ -22,16 +26,53 @@ export const UTILITY_COVERAGE_NOTE =
   'No mapped utility near a street does not mean there is none.';
 export const OSM_ATTRIBUTION = 'Utility data © OpenStreetMap contributors, available under the ODbL';
 
+/** The live site map_link points to; override with BOSTON_SITE_GIS_SITE_URL. */
+export const DEFAULT_SITE_URL = 'https://bostongis.vipin.lambat.org';
+/** The site's parcel-distance slider: a link's radius is rounded to it. */
+export const LINK_RADIUS = { min: 10, max: 200, step: 10 } as const;
+export const DEFAULT_SNAPSHOT_RADIUS_M = 25;
+
+/** Settings beyond the API. `fetch` is only for tests, which pass a fake Mapbox. */
+export type McpOptions = {
+  siteUrl?: string;
+  /** A Mapbox access token for the Static Images API. Without one, map_snapshot says it isn't set up. */
+  mapboxToken?: string;
+  fetch?: typeof fetch;
+};
+
+/** Options from BOSTON_SITE_GIS_SITE_URL and MAPBOX_STATIC_TOKEN. */
+export function mcpOptionsFromEnv(env: Record<string, string | undefined> = process.env): McpOptions {
+  return {
+    siteUrl: env.BOSTON_SITE_GIS_SITE_URL?.trim() || undefined,
+    mapboxToken: env.MAPBOX_STATIC_TOKEN?.trim() || undefined,
+  };
+}
+
+/** A link that opens the site zoomed to the street, with the parcel slider at the radius (rounded to its steps). */
+export function mapLink(siteUrl: string, streetId: number, radiusM?: number): { url: string; radiusM: number | null } {
+  const url = new URL(siteUrl);
+  url.searchParams.set('street', String(streetId));
+  let radius: number | null = null;
+  if (radiusM !== undefined) {
+    const stepped = Math.round(radiusM / LINK_RADIUS.step) * LINK_RADIUS.step;
+    radius = Math.min(LINK_RADIUS.max, Math.max(LINK_RADIUS.min, stepped));
+    url.searchParams.set('radius', String(radius));
+  }
+  return { url: url.href, radiusM: radius };
+}
+
 const INSTRUCTIONS = `Boston streets and land parcels, from the City of Boston's open data (data.boston.gov).
 Typical flow: search_streets to turn a street name into a streetId, then parcels_near_street, then get_parcel for one parcel's details.
 Several streets share a name in different neighborhoods (there are five Washington Sts): when a name matches more than one street, pick by neighborhood or ask the user which one.
 Distances are in meters, measured from the street's centerline, so on a wide avenue even the lots facing it are 10-15 m away.
-Utilities come from OpenStreetMap, which maps power lines, cables and substations well but buried pipes (gas, water, sewer) hardly at all: say so when an answer depends on it, and credit OpenStreetMap contributors when you report utility data.`;
+Utilities come from OpenStreetMap, which maps power lines, cables and substations well but buried pipes (gas, water, sewer) hardly at all: say so when an answer depends on it, and credit OpenStreetMap contributors when you report utility data.
+To show a street rather than describe it: map_snapshot returns a picture of the street with its parcels and utilities, and map_link a link to the live map, zoomed to the street, for the user to explore.`;
 
 const READ_ONLY = { readOnlyHint: true, idempotentHint: true, openWorldHint: false } as const;
 
-export function createServer(api: GisApi): McpServer {
+export function createServer(api: GisApi, options: McpOptions = {}): McpServer {
   const server = new McpServer({ name: 'boston-site-gis', version: '0.1.0' }, { instructions: INSTRUCTIONS });
+  const siteUrl = options.siteUrl ?? DEFAULT_SITE_URL;
 
   server.registerTool(
     'search_streets',
@@ -243,7 +284,145 @@ export function createServer(api: GisApi): McpServer {
       }),
   );
 
+  server.registerTool(
+    'map_link',
+    {
+      title: 'Link to the live map',
+      description:
+        'A link to the live Boston Site GIS map that opens zoomed to a street, given its streetId from ' +
+        'search_streets, with the street selected and the parcels near it shaded. radiusM sets the parcel ' +
+        `distance (${LINK_RADIUS.min}-${LINK_RADIUS.max} m in ${LINK_RADIUS.step} m steps; other values are ` +
+        'rounded to the nearest step); without it the site uses its default. Give the link to the user to explore.',
+      inputSchema: {
+        streetId: z.number().int().positive().describe('From search_streets'),
+        radiusM: z.number().gt(0).max(LINK_RADIUS.max).optional().describe('Parcel distance in meters'),
+      },
+      outputSchema: {
+        url: z.string(),
+        streetId: z.number().int(),
+        streetName: z.string(),
+        neighborhoods: z.array(z.string()),
+        radiusM: z.number().nullable().describe('The distance in the link, after rounding; null when not given'),
+      },
+      annotations: { ...READ_ONLY, title: 'Link to the live map' },
+    },
+    async ({ streetId, radiusM }) =>
+      run(async () => {
+        // Asking the API first checks the street exists and gives its name for the reply.
+        const { street } = await api.street(streetId);
+        const link = mapLink(siteUrl, streetId, radiusM);
+        return { url: link.url, streetId, streetName: street.name, neighborhoods: street.neighborhoods, radiusM: link.radiusM };
+      }),
+  );
+
+  server.registerTool(
+    'map_snapshot',
+    {
+      title: 'Map picture of a street',
+      description:
+        'A PNG map of a street, given its streetId from search_streets: the street in blue, the land parcels ' +
+        `within radiusM (1-${MAX_UTILITY_DISTANCE_M} m) in orange and the OpenStreetMap utilities within ` +
+        'radiusM coloured by how they relate to the street (yellow runs along, red crosses, violet nearby), ' +
+        'with a legend. Also returns the counts, how many parcels the picture shows (on a long street the ' +
+        'smallest can be left out to fit the image request) and a map_link URL to explore it live.',
+      inputSchema: {
+        streetId: z.number().int().positive().describe('From search_streets'),
+        radiusM: z
+          .number()
+          .gt(0)
+          .max(MAX_UTILITY_DISTANCE_M)
+          .default(DEFAULT_SNAPSHOT_RADIUS_M)
+          .describe('Distance in meters for parcels and utilities'),
+      },
+      outputSchema: {
+        streetId: z.number().int(),
+        streetName: z.string(),
+        neighborhoods: z.array(z.string()),
+        radiusM: z.number(),
+        parcelCount: z.number().int(),
+        parcelsDrawn: z.number().int().describe('Parcels in the picture; fewer than parcelCount when some were left out'),
+        utilityCount: z.number().int(),
+        utilitiesByRelation: z.object(Object.fromEntries(UTILITY_RELATIONS.map((r) => [r, z.number().int()])) as Record<
+          (typeof UTILITY_RELATIONS)[number],
+          z.ZodNumber
+        >),
+        legend: z.array(z.object({ label: z.string(), color: z.string() })),
+        imageWidth: z.number().int(),
+        imageHeight: z.number().int(),
+        simplifiedToM: z.number().describe('Shapes were simplified to within this many meters to fit the request'),
+        mapUrl: z.string().describe('map_link for the same street, to explore it live'),
+        note: z.string().nullable(),
+        coverageNote: z.string(),
+        attribution: z.string(),
+      },
+      // Read-only, but it calls Mapbox, outside this server's own data.
+      annotations: { ...READ_ONLY, openWorldHint: true, title: 'Map picture of a street' },
+    },
+    async ({ streetId, radiusM }) => {
+      const token = options.mapboxToken;
+      if (!token) {
+        return toolError('map_snapshot is not set up on this server: MAPBOX_STATIC_TOKEN is not set. map_link still works.');
+      }
+      try {
+        const [detail, parcels, utilities] = await Promise.all([
+          api.street(streetId),
+          api.parcelsNearStreet(streetId, radiusM),
+          api.utilitiesNearStreet(streetId, radiusM),
+        ]);
+        const street: StreetSummary = detail.street;
+        const request = staticMapRequest(detail, parcels, utilities, radiusM, encodeURIComponent(token).length);
+        const where = street.neighborhoods.length > 0 ? ` (${street.neighborhoods.join(', ')})` : '';
+        const image = await renderSnapshot(
+          request,
+          { title: `${street.name}${where}: parcels and utilities within ${radiusM} m`, radiusM },
+          token,
+          options.fetch,
+        );
+        const left = parcels.length - request.parcelsDrawn;
+        const colors = [COLORS.street, COLORS.parcels, COLORS.runs_along, COLORS.crosses, COLORS.nearby];
+        const result = {
+          streetId,
+          streetName: street.name,
+          neighborhoods: street.neighborhoods,
+          radiusM,
+          parcelCount: parcels.length,
+          parcelsDrawn: request.parcelsDrawn,
+          utilityCount: utilities.length,
+          utilitiesByRelation: Object.fromEntries(
+            UTILITY_RELATIONS.map((r) => [r, utilities.filter((u) => u.properties.relation === r).length]),
+          ) as Record<(typeof UTILITY_RELATIONS)[number], number>,
+          legend: legendItems(radiusM).map((item, i) => ({ label: item.label, color: colors[i]! })),
+          imageWidth: image.width,
+          imageHeight: image.height,
+          simplifiedToM: request.toleranceM,
+          mapUrl: mapLink(siteUrl, streetId, radiusM).url,
+          note:
+            left > 0
+              ? `The ${left} smallest of ${parcels.length} parcels are left out of the picture to fit the map request; mapUrl shows them all.`
+              : null,
+          coverageNote: UTILITY_COVERAGE_NOTE,
+          attribution: ATTRIBUTION,
+        };
+        return {
+          structuredContent: result,
+          content: [
+            { type: 'image', data: image.png.toString('base64'), mimeType: 'image/png' },
+            { type: 'text', text: JSON.stringify(result) },
+          ],
+        };
+      } catch (err) {
+        if (err instanceof ApiError || err instanceof SnapshotError) return toolError(err.message);
+        throw err;
+      }
+    },
+  );
+
   return server;
+}
+
+/** A tool error with a message for the assistant. */
+function toolError(message: string): CallToolResult {
+  return { isError: true, content: [{ type: 'text', text: message }] };
 }
 
 /**
@@ -258,7 +437,7 @@ async function run(body: () => Promise<Record<string, unknown>>): Promise<CallTo
     return { structuredContent: result, content: [{ type: 'text', text: JSON.stringify(result) }] };
   } catch (err) {
     if (!(err instanceof ApiError)) throw err; // the SDK reports anything else as a tool error too
-    return { isError: true, content: [{ type: 'text', text: err.message }] };
+    return toolError(err.message);
   }
 }
 

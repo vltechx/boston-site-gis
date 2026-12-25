@@ -20,8 +20,12 @@ export type StreetSegmentProperties = {
   neighborhood: string | null;
 };
 
-/** GET /api/streets/{streetId}: the street's segments, with the bbox of all of them. */
-export type StreetGeoJson = FeatureCollection<MultiLineString, StreetSegmentProperties> & { bbox: BBox };
+/** GET /api/streets/{streetId}: the street's segments, with the bbox of all of them and the same
+ *  summary the search gives (a page opened from a link knows only the streetId). */
+export type StreetGeoJson = FeatureCollection<MultiLineString, StreetSegmentProperties> & {
+  bbox: BBox;
+  street: StreetSummary;
+};
 
 /** Properties of each parcel in GET /api/streets/{streetId}/parcels. loc_id is nullable in
  *  the schema (migrations/001), though the seeded data has none missing. */

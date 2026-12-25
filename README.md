@@ -88,6 +88,7 @@ boston-site-gis/
 │   ├── src/
 │   │   ├── main.tsx         mounts <App /> in StrictMode
 │   │   ├── App.tsx          page layout and app state (selected street, distances, utilities, selection)
+│   │   ├── mapLink.ts       reads ?street=<id>&radius=<m> links into the map
 │   │   ├── api/             fetch wrapper and the API's response types
 │   │   ├── hooks/           data hooks: debounce, street search, generic GET query, …
 │   │   ├── components/      panels: search box, street card, distance slider, utilities, details cards
@@ -99,13 +100,19 @@ boston-site-gis/
 │   ├── src/
 │   │   ├── index.ts         starts the server on stdio
 │   │   ├── http.ts          the same server over stateless Streamable HTTP (mounted at /mcp when hosted)
-│   │   ├── server.ts        the four tools, their schemas and descriptions
+│   │   ├── server.ts        the six tools, their schemas and descriptions
 │   │   ├── api.ts           client for the REST API
+│   │   ├── snapshot.ts      map_snapshot's Static Images request: frame, clipping, simplification, URL budget
+│   │   ├── legend.ts        the legend strip under the picture (a 5x7 pixel font, pngjs)
+│   │   ├── scripts/check-mapbox-token.ts  checks a token with one small Static Images request
+│   │   ├── testing.ts       test fakes: a street with parcels and utilities, a fake Mapbox
 │   │   ├── server.test.ts   tests through an MCP client (fake API, real API, stdio)
+│   │   ├── snapshot.test.ts tests of the map picture (fake Mapbox, no token)
 │   │   └── http.test.ts     tests of the HTTP transport (fake API)
 │   ├── tsconfig.json
 │   └── package.json         scripts
-├── deploy/                  hosting: Lambda Dockerfile, AWS SAM template, read-only database role
+├── deploy/                  hosting: Lambda Dockerfile, AWS SAM template, read-only database role,
+│                            scripts that set the database URL and the Mapbox token on the stack
 ├── DEPLOY.md                step-by-step deployment to Neon, AWS Lambda and Vercel
 ├── .mcp.json                registers the MCP server with Claude Code for this repo
 ├── docs/images/             README screenshot and demo GIF
@@ -348,7 +355,11 @@ A full-screen Mapbox GL map of Boston with a floating panel:
    with a count and a legend. The request waits until the slider has rested for 300 ms.
 4. **Click** a parcel for its details: distance and LOC ID from the map data at once, type and
    area from `/api/parcels/{parcelId}`.
-5. **Switch on Utilities** to check what OpenStreetMap maps near the street (within 5–100 m):
+5. **Open a link** such as `/?street=504&radius=50` (the MCP tool `map_link` makes them): the page
+   opens with that street selected and the map fitted to it, the parcel slider at the radius
+   (rounded to its 10 m steps), and the street's name and length from `/api/streets/{streetId}`.
+   Picking another street removes the link from the address bar, so a reload doesn't go back to it.
+6. **Switch on Utilities** to check what OpenStreetMap maps near the street (within 5–100 m):
    lines styled by kind (dashed for buried cables and pipelines), substations as areas, a yellow
    halo under utilities that run along the street and a red one under those that cross it, and a
    count such as *"4 utilities within 10 m: 1 runs along the street, 3 cross it"*. Click a
@@ -401,6 +412,13 @@ own.
 | `parcels_near_street` | `streetId`, `distanceM` (up to 200), `listLimit` | Parcel count, counts within 5, 10, 25, 50 … m, and the nearest parcels |
 | `get_parcel` | `parcelId` (10 digits) | LOC ID, type, area in m², center point and an OpenStreetMap link |
 | `utilities_near_street` | `streetId`, `distanceM` (up to 100, default 10), `listLimit` | Counts by relation (`runs_along`, `crosses`, `nearby`) and by kind (zeros included), the nearest utilities with their relation, voltage (as tagged and in kV) and an OpenStreetMap link, a coverage note and the OSM attribution |
+| `map_link` | `streetId`, `radiusM` (optional, up to 200) | A link to the live site that opens zoomed to the street, with the parcel slider at the radius (rounded to 10 m steps), and the street's name |
+| `map_snapshot` | `streetId`, `radiusM` (up to 100, default 25) | A PNG (MCP image content): the street, the parcels and utilities within the radius, coloured by relation, with a legend and "© OpenStreetMap © Mapbox"; plus the counts, how many parcels the picture shows and a `map_link` URL |
+
+For a long street, the map picture can't show every parcel. Its request goes to Mapbox inside a URL of at most 8,192
+characters, and each parcel takes at least four corners of about 25 characters. On Boylston St at
+25 m, 33 of the 168 parcels fit; `map_snapshot` keeps the largest and its reply says how many are
+left out, with the link to see them all. Short streets and small radii show every parcel.
 
 A question usually takes two or three calls. Asked *"How many land parcels are within 30 m of
 Boylston St in Back Bay, and what is the area of the nearest one?"*, Claude Code called
@@ -443,7 +461,19 @@ How it's built:
   Washington Sts), and distances are measured from the street's centerline, so even lots facing a
   wide avenue are 10–15 m away.
 - **No geometry in replies.** Parcel polygons would use up the assistant's context and tell it
-  little; `get_parcel` gives a center point and a map link instead.
+  little; `get_parcel` gives a center point and a map link instead. To show a street, `map_snapshot`
+  returns a picture and `map_link` a link.
+- **The map picture fits Mapbox's URL limit.** `map_snapshot` sends the street, parcels and
+  utilities as a GeoJSON overlay to the Mapbox Static Images API, in a URL of at most 8,192
+  characters. It frames the street plus the radius, cuts everything to that frame (a transmission
+  line can run for kilometres past it), joins the street's segments into continuous lines,
+  simplifies shapes by an amount tied to the image's metres per pixel (from under a pixel up), and
+  rounds coordinates to what a pixel shows. If the parcels still don't fit, the smallest are left
+  out and counted. The legend is drawn in a strip under the map with a 5x7 pixel font, so nothing
+  covers the map and the Lambda image needs no fonts or native libraries.
+- **The Mapbox token stays on the server.** It is read from `MAPBOX_STATIC_TOKEN`, sent only in the
+  request to Mapbox, and removed from any error message before it can reach a reply or a log. The
+  tests use a fake Mapbox and no real token.
 - **API errors become tool errors** with the API's own message ("No street with streetId 99"), so
   the assistant can correct itself. If the API isn't running, the error says how to start it.
 - **stdio transport.** The client starts the server as a child process and talks JSON-RPC over
@@ -459,6 +489,10 @@ repo root, approve the `boston-site-gis` server when asked, and ask away. Run `b
 claude mcp add boston-site-gis -- bun /path/to/boston-site-gis/mcp/src/index.ts
 ```
 
+For `map_snapshot`, export `MAPBOX_STATIC_TOKEN` (a Mapbox token without URL restrictions) in the
+shell you start Claude Code from; `.mcp.json` passes it on. Without it, the other five tools work
+and `map_snapshot` says it isn't set up.
+
 ### Use it from Claude Desktop
 
 Add it to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) and restart
@@ -469,14 +503,17 @@ Claude Desktop. Use full paths: apps started from the Dock don't see your shell'
   "mcpServers": {
     "boston-site-gis": {
       "command": "/Users/you/.bun/bin/bun",
-      "args": ["/path/to/boston-site-gis/mcp/src/index.ts"]
+      "args": ["/path/to/boston-site-gis/mcp/src/index.ts"],
+      "env": { "MAPBOX_STATIC_TOKEN": "pk.your-token" }
     }
   }
 }
 ```
 
 The API address defaults to `http://127.0.0.1:4001`; set `BOSTON_SITE_GIS_API_URL` in the
-server's `env` to change it.
+server's `env` to change it. `map_link` points to the live site,
+`https://bostongis.vipin.lambat.org`; set `BOSTON_SITE_GIS_SITE_URL` to link elsewhere (for example
+`http://localhost:5173`). Hosted, the token comes from the stack (see [DEPLOY.md](DEPLOY.md)).
 
 ## Query tuning
 
@@ -620,7 +657,8 @@ Execution Time: 310.591 ms
 - **Utilities:** © OpenStreetMap contributors, under the
   [Open Database License](https://www.openstreetmap.org/copyright). The map shows this credit
   while the utilities layer is on; the MCP tool includes it in every utilities answer.
-- **Basemap:** © Mapbox © OpenStreetMap, shown in the map's attribution.
+- **Basemap:** © Mapbox © OpenStreetMap, shown in the map's attribution, and in the legend of every
+  `map_snapshot` picture next to the Mapbox logo.
 
 The [MIT license](LICENSE) covers this project's code, not the data.
 

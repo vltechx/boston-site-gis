@@ -78,6 +78,7 @@ Answer the prompts:
 | AllowedOrigins | your Vercel URL, e.g. `https://boston-site-gis.vercel.app` (fill in after step 3 and redeploy, or guess the name now) |
 | AlertEmail | your email (confirm the AWS Budgets email) |
 | PublicAccess | `true` |
+| MapboxStaticToken | leave empty; set it afterwards with `deploy/set-mapbox-token.sh` (see below) |
 | ReservedConcurrency | `5` (use `0` if the deploy fails because your account can't reserve concurrency) |
 
 The output **ApiUrl** is the API's public address; the MCP endpoint is that address plus `/mcp`.
@@ -88,9 +89,35 @@ curl "$API_URL/api/health"                    # {"status":"ok","postgis":"3.x...
 curl "$API_URL/api/streets?q=boylston"
 ```
 
-Later changes: `sam build -t deploy/template.yaml && sam deploy` (the answers are saved in `samconfig.toml`).
-To change only the connection string, without a build: `deploy/set-database-url.sh` (it asks for the
-string without echoing it, checks it by connecting as that role, updates the stack and calls `/api/health`).
+Later changes: `sam build -t deploy/template.yaml && sam deploy`. The answers are saved in
+`samconfig.toml`, except the two `NoEcho` secrets, `DatabaseUrl` and `MapboxStaticToken`. For any
+parameter missing from `samconfig.toml`, `sam deploy` asks CloudFormation to keep its current value
+(UsePreviousValue), so a code deploy keeps the connection string and the token as they are. Keep it
+that way: never put either in `samconfig.toml` or `--parameter-overrides`, where an old value
+would replace the current one.
+
+To change only a secret, without a build, use the scripts in `deploy/`. Each asks for the value
+without echoing it, checks it, updates that one parameter (the others keep their values) and calls
+`/api/health`:
+
+- `deploy/set-database-url.sh`: checks the connection string by connecting as that role.
+- `deploy/set-mapbox-token.sh`: checks the token with one small Mapbox request.
+
+### Map pictures for the MCP server (optional)
+
+The MCP tool `map_snapshot` draws a street with the Mapbox Static Images API, which needs a token
+on the server. Without one, the tool answers that it isn't set up and everything else works.
+
+1. In your Mapbox account, create a **public** token (`pk.…`) with the default scopes and **no URL
+   restrictions**. The server sends no page address, so a token restricted to your site's URLs
+   is refused. Use a separate token from the web app's (that one is restricted to your site).
+2. After the first deploy (the stack needs the `MapboxStaticToken` parameter), run
+   `deploy/set-mapbox-token.sh` from the repository root.
+3. In Mapbox, turn on usage alerts. Each picture is one Static Images request; the rate limit and
+   the concurrency cap below apply to `/mcp` too, so they cap these requests as well.
+
+`map_link` needs no token: it links to `https://bostongis.vipin.lambat.org` unless the function sets
+`BOSTON_SITE_GIS_SITE_URL`.
 
 ## 3. Front end on Vercel
 
@@ -107,8 +134,9 @@ string without echoing it, checks it by connecting as that role, updates the sta
 The MCP server speaks Streamable HTTP, stateless, at `$API_URL/mcp`. Test it with the
 [MCP Inspector](https://modelcontextprotocol.io/docs/tools/inspector) (transport: Streamable HTTP),
 then add it to Claude as a custom connector with the same URL and ask, for example:
-*"Which utilities are within 100 m of Boylston St?"* For local use, `.mcp.json` still runs the
-stdio version for Claude Code.
+*"Which utilities are within 100 m of Boylston St?"* or *"Show me Boylston St with its parcels and
+utilities."* (`map_snapshot`, a picture, and `map_link`, a link to the live map). For local use,
+`.mcp.json` still runs the stdio version for Claude Code.
 
 ## Open but safe: the guards
 
@@ -117,11 +145,12 @@ The API is read-only, so the risks of an open endpoint are a surprise bill and d
 | Guard | Where | Setting |
 | --- | --- | --- |
 | Off switch: every request answers 503 | `server/src/guard.ts` | `PUBLIC_ACCESS=false` (Lambda console → Configuration → Environment variables, or redeploy with `PublicAccess=false`) |
-| Per-IP rate limit, 429 with Retry-After | `server/src/guard.ts` | `RATE_LIMIT_PER_MIN=60` |
+| Per-IP rate limit, 429 with Retry-After (also for `/mcp`, so for `map_snapshot`'s Mapbox requests) | `server/src/guard.ts` | `RATE_LIMIT_PER_MIN=60` |
 | CORS for the deployed front end only | `server/src/guard.ts` | `ALLOWED_ORIGINS` |
 | Browser caching of results | `server/src/guard.ts` | `CACHE_MAX_AGE_S=300` |
 | Input limits (distance ≤ 200 m, ≤ 100 m for utilities, capped results) | `server/src/app.ts`, `mcp/src/server.ts` | in code |
 | Read-only database role, 3 s statement timeout | `deploy/readonly-role.sql` | in the database |
+| The Mapbox Static Images token stays on the server, never in a reply or a log | `mcp/src/snapshot.ts` | `MapboxStaticToken` (`NoEcho`) |
 | At most 5 copies running at once | `deploy/template.yaml` | `ReservedConcurrency` |
 | Email when spend passes $0.50 or is forecast above $1 | `deploy/template.yaml` | `AlertEmail` |
 | Neon stops at its free limits instead of billing | Neon Free plan | — |
@@ -139,5 +168,8 @@ All guard settings are off unless set, so local development is unchanged.
 - **`/api/health` answers Internal Server Error**: the function failed at start-up. Read the reason with
   `aws logs tail /aws/lambda/boston-site-gis-api --region us-east-2 --since 10m`. `DATABASE_URL is malformed: …`
   or `password authentication failed` means the connection string is wrong: fix it with `deploy/set-database-url.sh`.
+- **`map_snapshot` says it isn't set up**: `MAPBOX_STATIC_TOKEN` is empty; run `deploy/set-mapbox-token.sh`.
+  **Mapbox refused the map image request (HTTP 401 or 403)**: the token is wrong, revoked or restricted
+  to certain URLs; run the script again with a token without URL restrictions.
 - **`prepared statement … does not exist`**: keep `DB_PREPARE=false` with Neon's pooled endpoint.
 - **Slow first request**: Neon and Lambda were both idle; open the app once before a demo.

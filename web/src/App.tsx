@@ -21,6 +21,7 @@ import { MapClicks, type MapPick } from './map/MapClicks.tsx';
 import { ParcelLayer } from './map/ParcelLayer.tsx';
 import { StreetLayer } from './map/StreetLayer.tsx';
 import { UtilityLayer } from './map/UtilityLayer.tsx';
+import { clearMapLink, readMapLink } from './mapLink.ts';
 
 // Code-split: MapView is the only module that loads mapbox-gl (about 1.6 MB minified), so
 // importing it dynamically moves Mapbox into its own chunk. The page, panel and search box
@@ -35,16 +36,26 @@ const mapboxToken = import.meta.env.VITE_MAPBOX_TOKEN?.trim();
 /** How long the slider must rest before parcels are requested. */
 const DISTANCE_DEBOUNCE_MS = 300;
 
+// A link such as ?street=504&radius=50 (from the MCP server's map_link tool) opens the page at that
+// street. Read once, when the page loads.
+const initialLink = readMapLink(window.location.search);
+
 export function App() {
   // "Lifted" state: the search panel sets it and the map reads it, so it lives in their
   // common parent. Angular would often put this in a shared service.
-  const [selectedStreet, setSelectedStreet] = useState<StreetSummary | null>(null);
+  const [pickedStreet, setPickedStreet] = useState<StreetSummary | null>(null);
+  // A street opened from a link is known only by its id until its geometry arrives.
+  const [linkedStreetId, setLinkedStreetId] = useState<number | null>(initialLink?.streetId ?? null);
+  const streetId = pickedStreet?.streetId ?? linkedStreetId;
   // Re-fetches whenever the selected street changes; idle when none is selected.
-  const streetGeometry = useStreetGeometry(selectedStreet?.streetId ?? null);
+  const streetGeometry = useStreetGeometry(streetId);
   const streetData = dataOf(streetGeometry); // previous street stays drawn while the next loads
+  // The street's summary: from the search, or for a linked street from its geometry response.
+  const selectedStreet =
+    pickedStreet ?? (streetData && streetData.street.streetId === streetId ? streetData.street : null);
 
   // The slider's value moves on every input event; requests follow the debounced copy.
-  const [distanceM, setDistanceM] = useState<number>(PARCEL_DISTANCE.initial);
+  const [distanceM, setDistanceM] = useState<number>(initialLink?.radiusM ?? PARCEL_DISTANCE.initial);
   const debouncedDistanceM = useDebouncedValue(distanceM, DISTANCE_DEBOUNCE_MS);
   const parcels = useParcelsNearStreet(selectedStreet?.streetId ?? null, debouncedDistanceM);
   const parcelsData = dataOf(parcels);
@@ -69,9 +80,12 @@ export function App() {
 
   // A new street (or none) means new parcels and utilities: reset the selection here, in the
   // event handler that causes the change, rather than in a useEffect watching the street.
+  // Picking or clearing a street also leaves the link behind.
   function selectStreet(street: StreetSummary | null) {
-    setSelectedStreet(street);
+    setPickedStreet(street);
+    setLinkedStreetId(null);
     setSelection(null);
+    clearMapLink();
   }
 
   return (
@@ -115,6 +129,13 @@ export function App() {
             selectedStreetId={selectedStreet?.streetId ?? null}
             onSelect={selectStreet}
           />
+          {linkedStreetId !== null && !selectedStreet && (
+            <LinkedStreetStatus
+              streetId={linkedStreetId}
+              error={streetGeometry.status === 'error' ? streetGeometry.message : null}
+              onDismiss={() => selectStreet(null)}
+            />
+          )}
           {selectedStreet && (
             <SelectedStreetCard
               street={selectedStreet}
@@ -154,6 +175,33 @@ export function App() {
           {selectedUtility && <UtilityDetailsCard utility={selectedUtility} onClose={() => setSelection(null)} />}
         </aside>
       </main>
+    </div>
+  );
+}
+
+/** While a street from a link loads, or why it couldn't be opened. */
+function LinkedStreetStatus({ streetId, error, onDismiss }: { streetId: number; error: string | null; onDismiss: () => void }) {
+  return (
+    <div className="flex items-start justify-between gap-2 rounded-lg bg-white px-3 py-2 text-sm shadow-md">
+      {error ? (
+        <p role="alert" className="text-red-700">
+          Couldn't open street {streetId} from the link: {error}
+        </p>
+      ) : (
+        <p role="status" className="text-slate-600">
+          Opening street {streetId}…
+        </p>
+      )}
+      {error && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          className="shrink-0 rounded px-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+          aria-label="Dismiss"
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 }

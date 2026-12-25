@@ -6,10 +6,10 @@
 // The API serves it at POST /mcp (server/src/server.ts mounts it when MCP_HTTP=1).
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { GisApi } from './api.ts';
-import { createServer } from './server.ts';
+import { createServer, type McpOptions } from './server.ts';
 
 /** Returns a fetch-style handler for MCP requests, answering every tool call through `api`. */
-export function createMcpHttpHandler(api: GisApi): (req: Request) => Promise<Response> {
+export function createMcpHttpHandler(api: GisApi, options: McpOptions = {}): (req: Request) => Promise<Response> {
   return async (req) => {
     // Stateless mode has no sessions to stream to or close, so only POST is meaningful.
     if (req.method !== 'POST') {
@@ -18,7 +18,7 @@ export function createMcpHttpHandler(api: GisApi): (req: Request) => Promise<Res
         { status: 405, headers: { Allow: 'POST' } },
       );
     }
-    const server = createServer(api);
+    const server = createServer(api, options);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless: no session ids
       enableJsonResponse: true, // one JSON reply per request instead of an SSE stream
