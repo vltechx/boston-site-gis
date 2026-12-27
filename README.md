@@ -486,6 +486,23 @@ How it's built:
 - **stdio transport.** The client starts the server as a child process and talks JSON-RPC over
   stdin and stdout, so the server logs only to stderr.
 
+### Use the hosted server
+
+The server is deployed with the API, so you can try it without running anything:
+
+```
+https://ruefswwlmng6jgtegnhyhnfefi0ejhzi.lambda-url.us-east-2.on.aws/mcp
+```
+
+- **Claude (web or desktop):** Settings → Connectors → Add custom connector, and paste the URL.
+  It needs no sign-in; the name "Boston Site GIS" comes from the server.
+- **Claude Code:** `claude mcp add --transport http boston-site-gis <the URL>`
+- **Other AI assistants:** any app that can connect to a remote MCP server over HTTP can use the
+  same URL.
+
+It's a shared demo with daily caps per client and in total (map pictures have the lowest), so a
+busy day can end with a tool saying the cap is reached; it resets at midnight Boston time.
+
 ### Use it from Claude Code
 
 The repo's [.mcp.json](.mcp.json) registers the server for this project: start Claude Code in the
