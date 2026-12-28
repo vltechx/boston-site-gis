@@ -32,7 +32,7 @@ export const COLORS = {
   crosses: '#dc2626', // red-600, the app's crossing halo
   nearby: '#7c3aed', // violet-600
 } as const;
-export const ATTRIBUTION = '© OpenStreetMap © Mapbox';
+export const ATTRIBUTION = '© City of Boston © OpenStreetMap © Mapbox';
 
 /** A failure map_snapshot reports to the assistant as a tool error. Never contains the token. */
 export class SnapshotError extends Error {

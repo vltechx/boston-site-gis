@@ -62,9 +62,11 @@ export function mapLink(siteUrl: string, streetId: number, radiusM?: number): { 
 }
 
 const INSTRUCTIONS = `Boston streets and land parcels, from the City of Boston's open data (data.boston.gov).
+This is a learning prototype: the data is incomplete and must not be used to plan digging, so point anyone planning excavation to Dig Safe (811).
 Typical flow: search_streets to turn a street name into a streetId, then parcels_near_street, then get_parcel for one parcel's details.
 Several streets share a name in different neighborhoods (there are five Washington Sts): when a name matches more than one street, pick by neighborhood or ask the user which one.
 Distances are in meters, measured from the street's centerline, so on a wide avenue even the lots facing it are 10-15 m away.
+Streets and parcels are the City of Boston's data: credit the City of Boston when you report them.
 Utilities come from OpenStreetMap, which maps power lines, cables and substations well but buried pipes (gas, water, sewer) hardly at all: say so when an answer depends on it, and credit OpenStreetMap contributors when you report utility data.
 To show a street rather than describe it: map_snapshot returns a picture of the street with its parcels and utilities, and map_link a link to the live map, zoomed to the street, for the user to explore.`;
 

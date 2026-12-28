@@ -10,6 +10,11 @@ plus power lines, cables, pipelines and substations from OpenStreetMap, and answ
 *"which parcels are within 50 m of this street?"* and *"which mapped utilities run under or cross
 it?"*
 
+> **Prototype.** A personal learning project, not a product: no support, no uptime promise, and
+> the data is incomplete. OpenStreetMap maps few buried pipes, so an empty result means "nothing
+> mapped", not "nothing there". Never use it to plan digging: call Dig Safe (811). See
+> [Data sources and licenses](#data-sources-and-licenses).
+
 **Live demo: [bostongis.vipin.lambat.org](https://bostongis.vipin.lambat.org)**. The first request
 after a quiet spell takes a few seconds while the database and API wake up.
 
@@ -420,7 +425,7 @@ own.
 | `get_parcel` | `parcelId` (10 digits) | LOC ID, type, area in m², center point and an OpenStreetMap link |
 | `utilities_near_street` | `streetId`, `distanceM` (up to 100, default 10), `listLimit` | Counts by relation (`runs_along`, `crosses`, `nearby`) and by kind (zeros included), the nearest utilities with their relation, voltage (as tagged and in kV) and an OpenStreetMap link, a coverage note and the OSM attribution |
 | `map_link` | `streetId`, `radiusM` (optional, up to 200) | A link to the live site that opens zoomed to the street, with the parcel slider at the radius (rounded to 10 m steps), and the street's name |
-| `map_snapshot` | `streetId`, `radiusM` (up to 100, default 25) | A PNG (MCP image content): the street, the parcels and utilities within the radius, coloured by relation, with a legend and "© OpenStreetMap © Mapbox"; plus the counts, how many parcels the picture shows and a `map_link` URL |
+| `map_snapshot` | `streetId`, `radiusM` (up to 100, default 25) | A PNG (MCP image content): the street, the parcels and utilities within the radius, coloured by relation, with a legend and "© City of Boston © OpenStreetMap © Mapbox"; plus the counts, how many parcels the picture shows and a `map_link` URL |
 
 For a long street, the map picture can't show every parcel. Its request goes to Mapbox inside a URL of at most 8,192
 characters, and each parcel takes at least four corners of about 25 characters. On Boylston St at
@@ -676,15 +681,29 @@ Execution Time: 310.591 ms
 
 ## Data sources and licenses
 
-- **Streets and parcels:** published by the City of Boston on [data.boston.gov](https://data.boston.gov)
-  (Boston Street Segments (SAM System) and Parcels (2025)); see each dataset's page for its terms.
+- **Streets and parcels:** City of Boston, from [Analyze Boston](https://data.boston.gov)
+  (Boston Street Segments (SAM System) and Parcels 2025), under the
+  [Open Data Commons Public Domain Dedication and License (PDDL)](https://opendatacommons.org/licenses/pddl/).
+  The data isn't stored in this repository: `bun run seed` downloads it from data.boston.gov.
+  The map credits "City of Boston" while a street or its parcels are shown, and every
+  `map_snapshot` picture does too.
 - **Utilities:** © OpenStreetMap contributors, under the
-  [Open Database License](https://www.openstreetmap.org/copyright). The map shows this credit
-  while the utilities layer is on; the MCP tool includes it in every utilities answer.
+  [Open Database License (ODbL)](https://www.openstreetmap.org/copyright). The `utilities` table,
+  and the utility data the live API and MCP server return, are derived from OpenStreetMap and stay
+  under the ODbL. `bun run fetch:utilities` recreates the table from the Overpass API. The map
+  shows this credit while the utilities layer is on; the MCP tool includes it in every utilities
+  answer.
 - **Basemap:** © Mapbox © OpenStreetMap, shown in the map's attribution, and in the legend of every
-  `map_snapshot` picture next to the Mapbox logo.
+  `map_snapshot` picture next to the Mapbox logo (the legend reads "© City of Boston © OpenStreetMap © Mapbox").
+- **Mapbox GL JS:** the map library (v3) is not open source. It is used under the
+  [Mapbox Terms of Service](https://www.mapbox.com/legal/tos) and needs your own Mapbox access token.
 
-The [MIT license](LICENSE) covers this project's code, not the data.
+The [MIT license](LICENSE) covers this project's code, not the data or Mapbox GL JS.
+
+**Disclaimer.** This is a prototype for learning, provided as is, without warranty. Locations,
+distances and the "runs along" and "crosses" checks are approximate, and the utility data is
+incomplete. It is not a utility locate, survey or engineering record and must not be used for
+excavation, design or safety decisions. Always call Dig Safe (811) before digging.
 
 ## Ports
 

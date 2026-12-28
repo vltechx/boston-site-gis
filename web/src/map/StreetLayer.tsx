@@ -3,7 +3,7 @@
 import type { GeoJSONSource, PaddingOptions } from 'mapbox-gl';
 import { useEffect } from 'react';
 import type { StreetGeoJson } from '../api/types.ts';
-import { LAYER_IDS } from './layerStyle.ts';
+import { BOSTON_DATA_ATTRIBUTION, LAYER_IDS } from './layerStyle.ts';
 import { insertBefore, isMapRemoved, useMap } from './MapContext.ts';
 
 const SOURCE_ID = 'selected-street';
@@ -25,7 +25,11 @@ export function StreetLayer({ data }: StreetLayerProps) {
   useEffect(() => {
     // Under the utilities if they are drawn, else under the basemap's labels.
     const beforeId = insertBefore(map, [LAYER_IDS.utilityAreaFill]);
-    map.addSource(SOURCE_ID, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addSource(SOURCE_ID, {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+      attribution: BOSTON_DATA_ATTRIBUTION, // credit the City of Boston wherever its data shows
+    });
     map.addLayer(
       {
         id: STREET_CASING_LAYER_ID, // a white outline that separates the line from the basemap

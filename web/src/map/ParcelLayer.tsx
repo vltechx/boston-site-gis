@@ -4,7 +4,7 @@
 import type { ExpressionSpecification, GeoJSONSource } from 'mapbox-gl';
 import { useEffect } from 'react';
 import type { NearbyParcelsGeoJson } from '../api/types.ts';
-import { LAYER_IDS, PARCEL_FAR_COLOR, PARCEL_NEAR_COLOR } from './layerStyle.ts';
+import { BOSTON_DATA_ATTRIBUTION, LAYER_IDS, PARCEL_FAR_COLOR, PARCEL_NEAR_COLOR } from './layerStyle.ts';
 import { insertBefore, isMapRemoved, useMap } from './MapContext.ts';
 
 const SOURCE_ID = 'nearby-parcels';
@@ -24,7 +24,11 @@ export function ParcelLayer({ data, rampMaxM, selectedParcelId }: ParcelLayerPro
   useEffect(() => {
     // Below the street and the utilities, whichever are drawn, else below the basemap's labels.
     const beforeId = insertBefore(map, [LAYER_IDS.streetCasing, LAYER_IDS.utilityAreaFill]);
-    map.addSource(SOURCE_ID, { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    map.addSource(SOURCE_ID, {
+      type: 'geojson',
+      data: { type: 'FeatureCollection', features: [] },
+      attribution: BOSTON_DATA_ATTRIBUTION, // credit the City of Boston wherever its data shows
+    });
     map.addLayer(
       {
         id: LAYER_IDS.parcelFill,

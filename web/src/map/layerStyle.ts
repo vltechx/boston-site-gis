@@ -46,6 +46,11 @@ export const UTILITY_RELATION_STYLE: Record<UtilityRelation, { label: string; ha
   nearby: { label: 'Near the street', haloColor: null },
 };
 
+/** Credit for the street and parcel layers' data (City of Boston open data, PDDL), shown in the
+ *  map's attribution control. The street and parcel sources share one string, so it shows once. */
+export const BOSTON_DATA_ATTRIBUTION =
+  'Streets and parcels: <a href="https://data.boston.gov" target="_blank" rel="noopener">City of Boston</a>';
+
 /** Credit for the utilities layer's data, shown in the map's attribution control. */
 export const OSM_UTILITIES_ATTRIBUTION =
   'Utilities © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (ODbL)';

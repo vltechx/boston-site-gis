@@ -314,7 +314,7 @@ describe('map_snapshot with a fake Mapbox', () => {
       imageHeight: png.height,
       mapUrl: `${DEFAULT_SITE_URL}/?street=1&radius=50`,
       note: null,
-      attribution: '© OpenStreetMap © Mapbox',
+      attribution: '© City of Boston © OpenStreetMap © Mapbox',
     });
     expect(JSON.parse(summary.text)).toEqual(result.structuredContent);
 
